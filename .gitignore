@@ -1,0 +1,16 @@
+# 3DS build output
+3ds/build/
+*.3dsx
+*.smdh
+*.elf
+*.cia
+
+# Python relay
+__pycache__/
+*.pyc
+.venv/
+
+# Editors / OS
+.vscode/ipch/
+Thumbs.db
+.DS_Store

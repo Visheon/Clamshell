@@ -1,0 +1,18 @@
+{
+  "configurations": [
+    {
+      "name": "3DS (devkitARM)",
+      "includePath": [
+        "${workspaceFolder}/3ds/source",
+        "C:/PC/Software/devkitPro/libctru/include",
+        "C:/PC/Software/devkitPro/portlibs/3ds/include",
+        "C:/PC/Software/devkitPro/devkitARM/arm-none-eabi/include"
+      ],
+      "defines": ["__3DS__"],
+      "compilerPath": "C:/PC/Software/devkitPro/devkitARM/bin/arm-none-eabi-gcc.exe",
+      "cStandard": "gnu11",
+      "intelliSenseMode": "gcc-arm"
+    }
+  ],
+  "version": 4
+}

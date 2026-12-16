@@ -1,0 +1,37 @@
+{
+  // Runs make / 3dslink inside devkitPro's MSYS2 shell, where DEVKITARM and
+  // the tool paths are already set. CHERE_INVOKING keeps the shell in cwd.
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}/3ds",
+    "env": { "CHERE_INVOKING": "1", "MSYSTEM": "MSYS" }
+  },
+  "tasks": [
+    {
+      "label": "3ds: build",
+      "type": "process",
+      "command": "C:/PC/Software/devkitPro/msys2/usr/bin/bash.exe",
+      "args": ["-lc", "make"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": {
+        "base": "$gcc",
+        "fileLocation": ["relative", "${workspaceFolder}/3ds/build"]
+      }
+    },
+    {
+      "label": "3ds: clean",
+      "type": "process",
+      "command": "C:/PC/Software/devkitPro/msys2/usr/bin/bash.exe",
+      "args": ["-lc", "make clean"],
+      "problemMatcher": []
+    },
+    {
+      "label": "3ds: send to 3DS (3dslink)",
+      "type": "process",
+      "command": "C:/PC/Software/devkitPro/msys2/usr/bin/bash.exe",
+      "args": ["-lc", "3dslink clamshell.3dsx"],
+      "dependsOn": "3ds: build",
+      "problemMatcher": []
+    }
+  ]
+}
