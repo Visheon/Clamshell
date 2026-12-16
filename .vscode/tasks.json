@@ -32,6 +32,23 @@
       "args": ["-lc", "3dslink clamshell.3dsx"],
       "dependsOn": "3ds: build",
       "problemMatcher": []
+    },
+    {
+      "label": "relay: run",
+      "type": "process",
+      "command": "py",
+      "args": ["-m", "clamshell_relay"],
+      "options": { "cwd": "${workspaceFolder}/relay" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "relay: test",
+      "type": "process",
+      "command": "py",
+      "args": ["-m", "unittest", "discover", "-v", "tests"],
+      "options": { "cwd": "${workspaceFolder}/relay" },
+      "problemMatcher": []
     }
   ]
 }

@@ -12,6 +12,8 @@ typedef struct {
     u32 text;    // main text
     u32 muted;   // secondary text
     u32 accent;  // highlights (Clamshell orange)
+    u32 good;    // "connected" and other OK states
+    u32 bad;     // errors and lost connection
     float radius; // corner radius, used once we draw rounded cards
 } Theme;
 

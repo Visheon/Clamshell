@@ -11,6 +11,8 @@ Theme theme_default(void)
         .text   = C2D_Color32(0xE8, 0xEA, 0xF0, 0xFF), // #E8EAF0
         .muted  = C2D_Color32(0x9A, 0xA3, 0xB5, 0xFF), // #9AA3B5
         .accent = C2D_Color32(0xFF, 0x8A, 0x3D, 0xFF), // #FF8A3D
+        .good   = C2D_Color32(0x4A, 0xDE, 0x80, 0xFF), // #4ADE80
+        .bad    = C2D_Color32(0xF8, 0x71, 0x71, 0xFF), // #F87171
         .radius = 12.0f,
     };
     return t;
