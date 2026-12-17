@@ -1,0 +1,183 @@
+#include "chat.h"
+#include "net.h"
+#include "ui.h"
+
+#include <string.h>
+
+#define TEXT_SIZE  0.5f     // about 15 px tall
+#define LINE_H     16.0f
+#define AREA_X     12.0f
+#define AREA_Y     34.0f    // below the header bar
+#define WRAP_W     (TOP_W - 2 * AREA_X - 8)   // leave room for the scroll bar
+#define VISIBLE    ((int)((SCREEN_H - AREA_Y - 4) / LINE_H))
+
+#define MAX_LINES  300
+#define LINE_BYTES 160
+
+// How each line is drawn.
+typedef enum { STYLE_TEXT, STYLE_YOU, STYLE_CLAUDE, STYLE_ERROR } LineStyle;
+
+typedef struct {
+    char text[LINE_BYTES];
+    LineStyle style;
+} Line;
+
+static Line lines[MAX_LINES];
+static int  line_count;
+static int  scroll_top;    // index of the first visible line
+static bool waiting;       // a question is out and no answer yet
+
+// ---- Building the transcript ----
+
+static void push_line(const char *text, int len, LineStyle style)
+{
+    if (line_count == MAX_LINES) {
+        // Full: drop the oldest 50 lines to make room.
+        memmove(lines, lines + 50, sizeof(Line) * (MAX_LINES - 50));
+        line_count -= 50;
+    }
+    if (len >= LINE_BYTES)
+        len = LINE_BYTES - 1;
+    memcpy(lines[line_count].text, text, len);
+    lines[line_count].text[len] = '\0';
+    lines[line_count].style = style;
+    line_count++;
+}
+
+// Width of the first len bytes of s.
+static float width_of(const char *s, int len)
+{
+    char buf[LINE_BYTES];
+    memcpy(buf, s, len);
+    buf[len] = '\0';
+    return ui_text_width(buf, TEXT_SIZE);
+}
+
+// For a word too long for one line: how many bytes of it fit.
+// Steps over whole UTF-8 characters (continuation bytes look like 10xxxxxx).
+static int fit_chars(const char *p, const char *end)
+{
+    int n = 0, fits = 0;
+    while (p + n < end && n < LINE_BYTES - 5) {
+        n++;
+        while (p + n < end && ((unsigned char)p[n] & 0xC0) == 0x80)
+            n++;
+        if (width_of(p, n) > WRAP_W)
+            break;
+        fits = n;
+    }
+    return fits > 0 ? fits : n;   // always make progress, even by one character
+}
+
+// Split text into lines that fit WRAP_W, breaking at spaces where possible.
+static void add_wrapped(const char *text, LineStyle style)
+{
+    const char *p = text;
+    while (*p) {
+        // One paragraph at a time: up to the next '\n'.
+        const char *end = strchr(p, '\n');
+        if (!end)
+            end = p + strlen(p);
+        if (end == p)
+            push_line("", 0, style);   // an empty line in the text
+
+        while (p < end) {
+            // Grow the line one word at a time until the next word won't fit.
+            int fits = 0, i = 0;
+            while (p + i < end) {
+                int j = i;
+                while (p + j < end && p[j] != ' ')
+                    j++;                       // j = end of the next word
+                if (j >= LINE_BYTES - 1 || width_of(p, j) > WRAP_W)
+                    break;
+                fits = j;
+                i = j + 1;                     // step over the space
+            }
+            if (fits == 0)
+                fits = fit_chars(p, end);      // one huge word: cut it
+            push_line(p, fits, style);
+            p += fits;
+            while (p < end && *p == ' ')
+                p++;                           // no spaces at the start of a line
+        }
+        p = (*end == '\n') ? end + 1 : end;
+    }
+}
+
+static void scroll_to_bottom(void)
+{
+    // +1 leaves room for the "thinking" line under the last message.
+    scroll_top = line_count + 1 - VISIBLE;
+    if (scroll_top < 0)
+        scroll_top = 0;
+}
+
+static void add_message(LineStyle label_style, const char *label, const char *text, LineStyle text_style)
+{
+    if (line_count > 0)
+        push_line("", 0, STYLE_TEXT);          // gap between messages
+    push_line(label, strlen(label), label_style);
+    add_wrapped(text, text_style);
+    scroll_to_bottom();
+}
+
+// ---- Public functions ----
+
+void chat_init(void)
+{
+    line_count = 0;
+    scroll_top = 0;
+    waiting = false;
+}
+
+void chat_send(const char *text)
+{
+    add_message(STYLE_YOU, "You", text, STYLE_TEXT);
+    if (net_send(json_pack("{s:s, s:s}", "t", "chat", "text", text)))
+        waiting = true;
+    else
+        add_message(STYLE_ERROR, "Not sent", "Lost the connection to the PC. Try again.", STYLE_ERROR);
+}
+
+void chat_handle(const char *type, json_t *msg)
+{
+    const char *text = json_string_value(json_object_get(msg, "text"));
+    if (strcmp(type, "chat_status") == 0) {
+        waiting = true;
+    } else if (strcmp(type, "chat_reply") == 0 && text) {
+        waiting = false;
+        add_message(STYLE_CLAUDE, "Claude", text, STYLE_TEXT);
+    } else if (strcmp(type, "chat_error") == 0 && text) {
+        waiting = false;
+        add_message(STYLE_ERROR, "Problem", text, STYLE_ERROR);
+    }
+}
+
+void chat_update(bool connected)
+{
+    if (waiting && !connected) {
+        waiting = false;
+        add_message(STYLE_ERROR, "Problem", "The connection dropped before Claude answered.", STYLE_ERROR);
+    }
+}
+
+bool chat_busy(void)
+{
+    return waiting;
+}
+
+void chat_clear(void)
+{
+    chat_init();
+    net_send(json_pack("{s:s}", "t", "chat_reset"));   // the PC forgets the history too
+}
+
+void chat_scroll(int delta)
+{
+    int max_top = line_count + 1 - VISIBLE;
+    scroll_top += delta;
+    if (scroll_top > max_top)
+        scroll_top = max_top;
+    if (scroll_top < 0)
+        scroll_top = 0;
+}
