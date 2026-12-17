@@ -210,3 +210,107 @@ void deck_tap(touchPosition touch)
     }
 }
 
+// ---- Drawing ----
+
+static void outline(Rect r, u32 color)
+{
+    C2D_DrawRectSolid(r.x, r.y, 0, r.w, 1, color);
+    C2D_DrawRectSolid(r.x, r.y + r.h - 1, 0, r.w, 1, color);
+    C2D_DrawRectSolid(r.x, r.y, 0, 1, r.h, color);
+    C2D_DrawRectSolid(r.x + r.w - 1, r.y, 0, 1, r.h, color);
+}
+
+// A short tag for the corner of a button, so you can tell the kinds apart
+// until real icons arrive in milestone 10.
+static const char *kind_tag(const char *kind)
+{
+    if (strcmp(kind, "launch") == 0)  return "app";
+    if (strcmp(kind, "website") == 0) return "web";
+    if (strcmp(kind, "hotkey") == 0)  return "keys";
+    if (strcmp(kind, "media") == 0)   return "media";
+    if (strcmp(kind, "volume") == 0)  return "vol";
+    if (strcmp(kind, "page") == 0)    return "page";
+    return "";
+}
+
+// The label, centred in the button. Too wide for one line: split it at the
+// space nearest the middle. Still too wide: shrink the text until it fits.
+static void draw_label(const char *label, Rect r, u32 color)
+{
+    float max_w = r.w - 8;
+    float size = LABEL_SIZE;
+    float cx = r.x + r.w / 2, cy = r.y + r.h / 2 + 4;   // +4 leaves room for the tag
+    float w = ui_text_width(label, size);
+
+    // Find the space closest to the middle of the label.
+    const char *split = NULL;
+    int len = strlen(label);
+    for (int i = 0; i < len; i++)
+        if (label[i] == ' ' && (!split || abs(i - len / 2) < abs((int)(split - label) - len / 2)))
+            split = label + i;
+
+    if (w <= max_w || !split) {
+        if (w > max_w)
+            size *= max_w / w;
+        ui_text(label, cx, cy - size * 16, size, C2D_AlignCenter, color);  // glyphs are ~32 px * size
+        return;
+    }
+
+    char first[LABEL_BYTES];
+    int n = split - label;
+    memcpy(first, label, n);
+    first[n] = '\0';
+    const char *second = split + 1;
+    float widest = ui_text_width(first, size);
+    if (ui_text_width(second, size) > widest)
+        widest = ui_text_width(second, size);
+    if (widest > max_w)
+        size *= max_w / widest;
+    float line_h = size * 30;
+    ui_text(first, cx, cy - line_h, size, C2D_AlignCenter, color);
+    ui_text(second, cx, cy, size, C2D_AlignCenter, color);
+}
+
+static void draw_header(const Theme *th)
+{
+    C2D_DrawRectSolid(0, 0, 0, BOTTOM_W, HEADER_H, th->card);
+    C2D_DrawRectSolid(0, HEADER_H, 0, BOTTOM_W, 1, th->border);
+    const char *name = pages[current].name;
+    ui_text(name, 10, 5, 0.5f, 0, th->text);
+
+    // One dot per page, the current one in the accent colour.
+    float x = 10 + ui_text_width(name, 0.5f) + 12;
+    for (int i = 0; i < page_count; i++)
+        C2D_DrawCircleSolid(x + i * 10, 13, 0, 3, i == current ? th->accent : th->border);
+}
+
+void deck_draw(const Theme *th)
+{
+    if (page_count == 0) {
+        ui_text("Waiting for your deck from the PC...", BOTTOM_W / 2, 100, 0.5f, C2D_AlignCenter, th->muted);
+        return;
+    }
+    draw_header(th);
+
+    const DeckPage *page = &pages[current];
+    for (int slot = 0; slot < page->cols * page->rows; slot++) {
+        Rect r = slot_rect(page, slot);
+        const DeckButton *b = &page->slots[slot];
+        if (!b->used) {
+            outline(r, th->border);   // an empty slot: just a faint frame
+            continue;
+        }
+        bool is_pressed = slot == pressed && current == pressed_page;
+        C2D_DrawRectSolid(r.x, r.y, 0, r.w, r.h, is_pressed ? th->accent : th->card);
+        outline(r, is_pressed ? th->accent : th->border);
+        ui_text(kind_tag(b->kind), r.x + 5, r.y + 3, 0.35f, 0, is_pressed ? th->bg : th->muted);
+        draw_label(b->label, r, is_pressed ? th->bg : th->text);
+    }
+
+    // Under the grid: the last result for a few seconds, else a reminder of the keys.
+    if (toast[0] && osGetTime() - toast_at < TOAST_TIME)
+        ui_text(toast, BOTTOM_W / 2, FOOTER_Y, 0.45f, C2D_AlignCenter, toast_ok ? th->good : th->bad);
+    else
+        ui_text("Y ask Claude    Left / Right pages    START exit", BOTTOM_W / 2, FOOTER_Y, 0.4f,
+                C2D_AlignCenter, th->muted);
+}

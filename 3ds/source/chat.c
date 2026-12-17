@@ -188,7 +188,7 @@ void chat_draw(const Theme *theme)
 {
     if (line_count == 0 && !waiting) {
         ui_text("Ask Claude anything.", TOP_W / 2, 100, 0.6f, C2D_AlignCenter, theme->text);
-        ui_text("Press Y or tap Ask Claude below.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
+        ui_text("Press Y to type a question.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
         return;
     }
 
