@@ -10,7 +10,7 @@ void chat_init(void);
 // Show the question, send it to the relay, and wait for the answer.
 void chat_send(const char *text);
 
-// Called by net.c for chat_status / chat_reply / chat_error from the relay.
+// Called by net.c for chat_status / chat_reply / chat_error / chat_action from the relay.
 void chat_handle(const char *type, json_t *msg);
 
 // Call every frame with whether we are connected. If the link drops while

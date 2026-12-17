@@ -2,6 +2,7 @@
 #include "net.h"
 #include "ui.h"
 
+#include <stdio.h>    // snprintf
 #include <string.h>
 
 #define TEXT_SIZE  0.5f     // about 15 px tall
@@ -15,7 +16,7 @@
 #define LINE_BYTES 160
 
 // How each line is drawn.
-typedef enum { STYLE_TEXT, STYLE_YOU, STYLE_CLAUDE, STYLE_ERROR } LineStyle;
+typedef enum { STYLE_TEXT, STYLE_YOU, STYLE_CLAUDE, STYLE_ERROR, STYLE_ACTION } LineStyle;
 
 typedef struct {
     char text[LINE_BYTES];
@@ -147,6 +148,13 @@ void chat_handle(const char *type, json_t *msg)
     } else if (strcmp(type, "chat_reply") == 0 && text) {
         waiting = false;
         add_message(STYLE_CLAUDE, "Claude", text, STYLE_TEXT);
+    } else if (strcmp(type, "chat_action") == 0 && text) {
+        // One of Claude's button presses: "> Spotify: opened", or "x ..." if it didn't run.
+        bool ok = json_is_true(json_object_get(msg, "ok"));
+        char line[LINE_BYTES];
+        snprintf(line, sizeof line, "%s %s", ok ? ">" : "x", text);
+        add_wrapped(line, ok ? STYLE_ACTION : STYLE_ERROR);
+        scroll_to_bottom();
     } else if (strcmp(type, "chat_error") == 0 && text) {
         waiting = false;
         add_message(STYLE_ERROR, "Problem", text, STYLE_ERROR);
@@ -188,7 +196,7 @@ void chat_draw(const Theme *theme)
 {
     if (line_count == 0 && !waiting) {
         ui_text("Ask Claude anything.", TOP_W / 2, 100, 0.6f, C2D_AlignCenter, theme->text);
-        ui_text("Press Y or tap Ask Claude below.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
+        ui_text("Press Y to type a question.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
         return;
     }
 
@@ -199,6 +207,7 @@ void chat_draw(const Theme *theme)
             const Line *line = &lines[i];
             u32 color = line->style == STYLE_YOU    ? theme->accent
                       : line->style == STYLE_CLAUDE ? theme->good
+                      : line->style == STYLE_ACTION ? theme->good
                       : line->style == STYLE_ERROR  ? theme->bad
                       : theme->text;
             if (line->text[0])

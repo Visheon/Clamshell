@@ -5,12 +5,18 @@ Run from the relay folder:  py -m unittest discover -v tests
 
 import asyncio
 import json
+import os
 import socket
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from clamshell_relay import server
+from clamshell_relay.actionlog import ActionLog
+from clamshell_relay.actions import ActionError
 from clamshell_relay.claude import ClaudeError
+from clamshell_relay.config import ConfigFile
 from clamshell_relay.discovery import start_discovery
 from clamshell_relay.pairing import Pairing
 from clamshell_relay.protocol import DISCOVERY_REQUEST, decode, encode
@@ -27,14 +33,33 @@ class FakeChat:
     """Stands in for ClaudeChat so the tests don't need an API key or the internet."""
 
     def __init__(self):
-        self.seen = []  # every message list we were asked to answer
+        self.seen = []   # every message list we were asked to answer
+        self.tools = []  # the run_actions tool we were given each time (None = no tool)
 
-    async def reply(self, messages):
+    async def reply(self, messages, tool=None, run_tool=None):
         self.seen.append(messages)
+        self.tools.append(tool)
         question = messages[-1]["content"]
         if question == "fail":
             raise ClaudeError("pretend failure")
+        if question.startswith("press "):
+            # Pretend Claude called run_actions with the ids after "press".
+            report = await run_tool({"buttons": question.split()[1:]})
+            return "did:\n" + report
         return "echo: " + question
+
+
+class FakeActions:
+    """Stands in for Actions so pressing a button in a test doesn't touch Windows."""
+
+    def __init__(self):
+        self.ran = []  # every action we were asked to run
+
+    def run(self, action):
+        self.ran.append(action)
+        if action.get("target") == "broken.exe":
+            raise ActionError("Windows could not open it")
+        return "done"
 
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
@@ -42,10 +67,15 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.pairing = Pairing(Path(self.tmp.name) / "paired.json")
         self.chat = FakeChat()
+        self.config_path = Path(self.tmp.name) / "config.json"
+        self.config = ConfigFile(self.config_path)  # writes the starter deck
+        self.actions = FakeActions()
+        self.log = ActionLog(Path(self.tmp.name) / "actions.log")
         self.tcp_port = free_port(socket.SOCK_STREAM)
         self.udp_port = free_port(socket.SOCK_DGRAM)
-        relay = RelayServer("TEST-PC", self.pairing, self.chat)
-        self.server = await relay.start("127.0.0.1", self.tcp_port)
+        self.relay = RelayServer("TEST-PC", self.pairing, self.chat, self.config, self.actions,
+                                 self.log)
+        self.server = await self.relay.start("127.0.0.1", self.tcp_port)
         self.discovery = await start_discovery("TEST-PC", self.tcp_port, self.udp_port, "127.0.0.1")
         self.writers = []
 
@@ -79,6 +109,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         paired = await self.recv(reader)
         self.assertEqual(paired["t"], "paired")
         self.assertEqual((await self.recv(reader))["t"], "welcome")
+        self.assertEqual((await self.recv(reader))["t"], "deck")
         return reader, writer, paired["token"]
 
     # ---- link basics (from milestone 2) ----
@@ -160,6 +191,186 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await self.recv(reader)
         await self.recv(reader)
         self.assertEqual([m["content"] for m in self.chat.seen[1]], ["again"])
+
+
+    # ---- deck buttons ----
+    async def test_deck_follows_welcome(self):
+        _, writer, token = await self.paired_connection()
+        writer.close()
+        reader, writer = await self.connect()
+        await self.send(writer, {"t": "hello", "token": token})
+        self.assertEqual((await self.recv(reader))["t"], "welcome")
+        deck = await self.recv(reader)
+        self.assertEqual([p["id"] for p in deck["pages"]], ["main", "media"])
+
+    async def test_press_runs_the_configured_action(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "press", "page": "media", "slot": 1})
+        self.assertEqual(await self.recv(reader), {"t": "action_result", "page": "media",
+                                                   "slot": 1, "ok": True,
+                                                   "text": "Play / Pause: done"})
+        self.assertEqual(self.actions.ran, [{"type": "media", "key": "play_pause"}])
+
+    async def test_page_button_switches_page_on_the_3ds(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "press", "page": "main", "slot": 5})
+        result = await self.recv(reader)
+        self.assertEqual(result["show"], "media")
+        self.assertEqual(self.actions.ran, [])  # nothing ran on the PC
+
+    async def test_empty_slot_gets_an_error_and_a_fresh_deck(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "press", "page": "main", "slot": 11})
+        self.assertFalse((await self.recv(reader))["ok"])
+        self.assertEqual((await self.recv(reader))["t"], "deck")
+        self.assertEqual(self.actions.ran, [])
+
+    async def test_bad_press_messages_are_ignored(self):
+        reader, writer, _ = await self.paired_connection()
+        for msg in [{"t": "press"}, {"t": "press", "page": "main", "slot": "0"},
+                    {"t": "press", "page": "main", "slot": True},
+                    {"t": "press", "page": "main", "slot": 0, "action": {"type": "launch"}}]:
+            await self.send(writer, msg)
+        await self.send(writer, {"t": "ping"})
+        # Only the last one is a real press (its extra "action" field is never read).
+        self.assertEqual((await self.recv(reader))["t"], "action_result")
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.actions.ran, [{"type": "launch", "target": "spotify:", "args": ""}])
+
+    async def test_failed_action_is_reported(self):
+        self.write_config([{"slot": 0, "id": "bad", "label": "Bad",
+                            "action": {"type": "launch", "target": "broken.exe"}}])
+        self.config.reload()
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "press", "page": "main", "slot": 0})
+        result = await self.recv(reader)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["text"], "Bad: Windows could not open it")
+
+    async def test_press_before_pairing_is_ignored(self):
+        reader, writer = await self.connect()
+        await self.send(writer, {"t": "press", "page": "main", "slot": 0})
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.actions.ran, [])
+
+    async def test_saving_config_pushes_the_new_deck(self):
+        reader, writer, _ = await self.paired_connection()
+        watcher = asyncio.create_task(self.relay.watch_config(every=0.05))
+        try:
+            self.write_config([{"slot": 2, "id": "new", "label": "New one",
+                                "action": {"type": "media", "key": "next"}}])
+            deck = await self.recv(reader)
+        finally:
+            watcher.cancel()
+        self.assertEqual(deck["pages"][0]["buttons"], [{"slot": 2, "label": "New one",
+                                                        "kind": "media"}])
+
+    # ---- Claude presses buttons ----
+    async def ask(self, writer, reader, text):
+        """Send a chat message and read past the "thinking" status."""
+        await self.send(writer, {"t": "chat", "text": text})
+        self.assertEqual((await self.recv(reader))["t"], "chat_status")
+
+    async def test_tool_offers_only_allowed_buttons(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "hi")
+        await self.recv(reader)
+        ids = self.chat.tools[0]["input_schema"]["properties"]["buttons"]["items"]["enum"]
+        # Not "snip" (no claude_allowed) and not "to-media" (only a page switch).
+        self.assertEqual(ids, ["spotify", "discord", "discord-mute", "youtube",
+                               "prev", "play-pause", "next", "vol-down", "mute", "vol-up"])
+
+    async def test_no_allowed_buttons_means_no_tool(self):
+        self.write_config([{"slot": 0, "id": "snip", "label": "Snip",
+                            "action": {"type": "hotkey", "keys": "win+shift+s"}}])
+        self.config.reload()
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "hi")
+        await self.recv(reader)
+        self.assertIsNone(self.chat.tools[0])
+
+    async def test_claude_presses_without_confirm(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "press play-pause next")
+        self.assertEqual(await self.recv(reader), {"t": "chat_action", "ok": True,
+                                                   "text": "Play / Pause: done"})
+        self.assertEqual((await self.recv(reader))["text"], "Next: done")
+        reply = await self.recv(reader)
+        self.assertEqual(reply["text"], "did:\nplay-pause: done, done\nnext: done, done")
+        self.assertEqual(len(self.actions.ran), 2)
+
+    async def test_ask_first_button_waits_for_a(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "press spotify discord-mute")
+        card = await self.recv(reader)
+        self.assertEqual(card["t"], "confirm_request")
+        self.assertEqual(card["items"], ["Spotify"])   # Mute Discord has ask_first false
+        self.assertEqual(self.actions.ran, [])         # nothing runs before the answer
+        await self.send(writer, {"t": "confirm", "id": card["id"], "ok": True})
+        self.assertEqual((await self.recv(reader))["text"], "Spotify: done")
+        self.assertEqual((await self.recv(reader))["text"], "Mute Discord: done")
+        self.assertEqual((await self.recv(reader))["t"], "chat_reply")
+        self.assertEqual(len(self.actions.ran), 2)
+        events = [(e["event"], e.get("answer")) for e in self.log.read()]
+        self.assertEqual(events, [("claude_asked", None), ("confirm", "yes"),
+                                  ("ran", None), ("ran", None)])
+
+    async def test_b_cancels_only_the_ask_first_buttons(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "press spotify discord-mute")
+        card = await self.recv(reader)
+        await self.send(writer, {"t": "confirm", "id": card["id"], "ok": False})
+        self.assertEqual(await self.recv(reader), {"t": "chat_action", "ok": False,
+                                                   "text": "Spotify: cancelled"})
+        self.assertEqual((await self.recv(reader))["text"], "Mute Discord: done")
+        reply = await self.recv(reader)
+        self.assertIn("spotify: not pressed, the user said no", reply["text"])
+        self.assertEqual(self.actions.ran, [{"type": "hotkey", "keys": "ctrl+shift+m"}])
+
+    async def test_answer_for_an_old_card_is_ignored(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "press spotify")
+        card = await self.recv(reader)
+        await self.send(writer, {"t": "confirm", "id": "c999", "ok": True})
+        await self.send(writer, {"t": "confirm", "id": card["id"], "ok": False, "timeout": True})
+        self.assertEqual((await self.recv(reader))["text"], "Spotify: cancelled")
+        self.assertIn("no answer on the 3DS", (await self.recv(reader))["text"])
+        self.assertEqual(self.actions.ran, [])
+
+    async def test_no_answer_at_all_cancels(self):
+        reader, writer, _ = await self.paired_connection()
+        with mock.patch.object(server, "CONFIRM_SECONDS", 0), \
+             mock.patch.object(server, "CONFIRM_GRACE", 0.1):
+            await self.ask(writer, reader, "press spotify")
+            card = await self.recv(reader)
+            self.assertEqual(await self.recv(reader), {"t": "confirm_close", "id": card["id"]})
+            self.assertEqual((await self.recv(reader))["text"], "Spotify: cancelled")
+        self.assertEqual(self.actions.ran, [])
+
+    async def test_ids_are_checked_again_on_the_relay(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "press snip to-media made-up")
+        for _ in range(3):
+            self.assertFalse((await self.recv(reader))["ok"])
+        reply = await self.recv(reader)
+        self.assertIn("made-up: not pressed", reply["text"])
+        self.assertEqual(self.actions.ran, [])
+        self.assertEqual([e["event"] for e in self.log.read()], ["refused"] * 3)
+
+    async def test_taps_are_logged_too(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "press", "page": "media", "slot": 2})
+        await self.recv(reader)
+        entry = self.log.read()[0]
+        self.assertEqual((entry["by"], entry["button"], entry["ok"]), ("tap", "next", True))
+
+    def write_config(self, buttons):
+        """Replace config.json with one page holding these buttons."""
+        data = {"pages": [{"id": "main", "name": "Main", "grid": "3x2", "buttons": buttons}]}
+        self.config_path.write_text(json.dumps(data), "utf-8")
+        later = self.config_path.stat().st_mtime_ns + 2_000_000_000  # a clearly newer time
+        os.utime(self.config_path, ns=(later, later))
 
 
 if __name__ == "__main__":
