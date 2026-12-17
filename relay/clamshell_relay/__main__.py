@@ -12,7 +12,7 @@ import anthropic
 from pathlib import Path
 
 from . import VERSION
-from . import config
+from . import actionlog, config
 from .actions import Actions
 from .apikey import forget_key, load_key, save_key
 from .claude import DEFAULT_MODEL, ClaudeChat
@@ -34,12 +34,14 @@ def make_chat(model: str):
 async def main(pc_name: str, port: int, model: str, config_path: Path):
     pairing = Pairing(default_path())
     deck = config.ConfigFile(config_path)
-    relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions())
+    log_file = actionlog.ActionLog(actionlog.default_path())
+    relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions(), log_file)
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
     watcher = asyncio.create_task(relay.watch_config())
     logging.info("Clamshell relay %s running as %r. Press Ctrl+C to stop.", VERSION, pc_name)
     logging.info("Deck buttons come from %s (save it and the 3DS updates)", config_path)
+    logging.info("Every press is logged in %s", log_file.path)
     logging.info("Pairing code: %s (type it on the 3DS when it asks)", pairing.code)
     try:
         async with server:

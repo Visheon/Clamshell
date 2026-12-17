@@ -5,7 +5,7 @@ import logging
 
 from . import VERSION
 from .actions import ActionError
-from .claude import ClaudeError
+from .claude import ClaudeError, build_tool
 from .pairing import PairingError
 from .protocol import MAX_LINE, TCP_PORT, decode, encode
 
@@ -16,6 +16,9 @@ TYPING_TIMEOUT = 300.0   # the 3DS can't ping while its keyboard is open, so wai
 MAX_PROMPT_CHARS = 1000  # longest question passed on to Claude
 MAX_HISTORY = 20         # messages of chat history kept per 3DS (10 questions + answers)
 CONFIG_CHECK_EVERY = 2.0 # seconds between looks at config.json for changes
+MAX_CLAUDE_PRESSES = 6   # most buttons Claude may press in one go
+CONFIRM_SECONDS = 20     # the 3DS confirm card cancels itself after this long
+CONFIRM_GRACE = 5        # extra wait for the 3DS's answer to arrive before we give up
 
 
 class Client:
@@ -28,6 +31,7 @@ class Client:
         self.history = []        # chat so far, in the Claude API's message format
         self.chat_task = None    # the Claude request in progress, if any
         self.timeout = IDLE_TIMEOUT
+        self.confirm = None      # (id, Future) while a confirm card is up on the 3DS
         self.send_lock = asyncio.Lock()
 
     async def send(self, msg: dict):
@@ -39,12 +43,14 @@ class Client:
 
 
 class RelayServer:
-    def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None):
+    def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
         self.config = config     # a ConfigFile (config.py), or None for no deck
         self.actions = actions   # an Actions (actions.py) that runs the buttons
+        self.action_log = action_log  # an ActionLog (actionlog.py), or None for no log
+        self.confirm_count = 0   # numbers the confirm cards: c1, c2, ...
         self.clients = set()
         self.histories = {}      # device id -> chat history, so a chat survives a reconnect
 
@@ -114,6 +120,8 @@ class RelayServer:
             log.info("%s started a new chat", client.addr)
         elif kind == "press":
             await self.press(client, msg.get("page"), msg.get("slot"))
+        elif kind == "confirm":
+            self.answer_confirm(client, msg)
         else:
             log.warning("%s sent unknown message type %r", client.addr, kind)
 
@@ -155,10 +163,15 @@ class RelayServer:
 
     async def ask_claude(self, client: Client, text: str):
         question = {"role": "user", "content": text}
+        # The tool is built fresh for every question, so it always matches the
+        # current config.json. No allowed buttons: no tool, just chat.
+        tool = build_tool(self.config.deck.claude_buttons()) if self.config else None
         try:
             # Only add to the history once Claude has answered, so a failed
             # request never leaves a question without an answer in it.
-            answer = await self.chat.reply(client.history + [question])
+            answer = await self.chat.reply(
+                client.history + [question], tool,
+                lambda tool_input: self.claude_presses(client, tool_input, text))
         except ClaudeError as e:
             await self.send_quietly(client, {"t": "chat_error", "text": str(e)})
             return
@@ -194,25 +207,122 @@ class RelayServer:
                 await client.send(self.config.deck.for_3ds())
             return
 
-        action = button.action
-        if action["type"] == "page":
+        if button.action["type"] == "page":
             # Switching pages happens on the 3DS; we just tell it where to go.
-            await client.send({**result, "ok": True, "text": "", "show": action["page"]})
+            await client.send({**result, "ok": True, "text": "", "show": button.action["page"]})
             return
+        ok, text = await self.run_button(client, button, "tap")
+        await client.send({**result, "ok": ok, "text": f"{button.label}: {text}"})
+
+    async def run_button(self, client: Client, button, by: str) -> tuple[bool, str]:
+        """Run one button's action. Used by taps and by Claude.
+
+        Returns (worked, what happened), e.g. (True, "opened"). Every run goes in the action log.
+        """
         try:
             # Windows calls can block for a moment, so run them in a worker thread
             # and keep the event loop free for the other connections.
-            done = await asyncio.to_thread(self.actions.run, action)
+            ok, text = True, await asyncio.to_thread(self.actions.run, button.action)
         except ActionError as e:
-            log.warning("%s pressed %r: %s", client.addr, button.id, e)
-            await client.send({**result, "ok": False, "text": f"{button.label}: {e}"})
-            return
+            ok, text = False, str(e)
         except Exception:
             log.exception("action %r failed", button.id)
-            await client.send({**result, "ok": False, "text": f"{button.label}: failed on the PC"})
-            return
-        log.info("%s pressed %r: %s", client.addr, button.id, done)
-        await client.send({**result, "ok": True, "text": f"{button.label}: {done}"})
+            ok, text = False, "failed on the PC"
+        log.info("%s %s pressed %r: %s", client.addr, by, button.id, text)
+        self.note("ran", by=by, device=client.device, button=button.id, ok=ok, result=text)
+        return ok, text
+
+    def note(self, event: str, **fields):
+        """Write one line to the action log, if there is one."""
+        if self.action_log:
+            if fields.get("device"):
+                fields["device"] = fields["device"][:8]   # enough to tell consoles apart
+            self.action_log.write(event, **fields)
+
+    # ---- Claude presses buttons ----
+
+    async def claude_presses(self, client: Client, tool_input, question: str) -> str:
+        """Claude called run_actions. Check every id, confirm if needed, then run.
+
+        Returns the report that goes back to Claude as the tool_result.
+        """
+        ids = tool_input.get("buttons") if isinstance(tool_input, dict) else None
+        if not isinstance(ids, list):
+            return "Nothing pressed: the input must be {\"buttons\": [ids]}."
+
+        # Check every id against config.json as it is now. Strict mode already
+        # limits Claude to the ids we offered, but the file may have changed
+        # since, and the relay never trusts what comes back from the network.
+        allowed = {b.id for b in self.config.deck.claude_buttons()} if self.config else set()
+        report, to_run = [], []
+        for button_id in ids[:MAX_CLAUDE_PRESSES]:
+            if not isinstance(button_id, str) or button_id not in allowed:
+                report.append(f"{button_id}: not pressed, it isn't a button you may press")
+                self.note("refused", by="claude", device=client.device, button=str(button_id)[:40])
+                await self.show_press(client, False, f"{str(button_id)[:24]}: not allowed")
+                continue
+            button = self.config.deck.find_by_id(button_id)
+            if button not in to_run:
+                to_run.append(button)   # the same button twice runs once
+        if len(ids) > MAX_CLAUDE_PRESSES:
+            report.append(f"Only the first {MAX_CLAUDE_PRESSES} buttons were looked at.")
+        if not to_run:
+            return "\n".join(report)
+        self.note("claude_asked", device=client.device, question=question[:200],
+                  buttons=[b.id for b in to_run])
+
+        # Buttons marked ask_first wait for A on the 3DS. One card covers them all.
+        needs_ok = [b for b in to_run if b.ask_first]
+        answer = await self.ask_to_confirm(client, needs_ok) if needs_ok else "yes"
+
+        for button in to_run:
+            if button.ask_first and answer != "yes":
+                why = "the user said no" if answer == "no" else "no answer on the 3DS in time"
+                report.append(f"{button.id}: not pressed, {why}")
+                await self.show_press(client, False, f"{button.label}: cancelled")
+                continue
+            ok, text = await self.run_button(client, button, "claude")
+            report.append(f"{button.id}: {'done, ' if ok else 'failed, '}{text}")
+            await self.show_press(client, ok, f"{button.label}: {text}")
+        return "\n".join(report)
+
+    async def ask_to_confirm(self, client: Client, buttons) -> str:
+        """Show a confirm card on the 3DS and wait. Returns "yes", "no" or "timeout"."""
+        self.confirm_count += 1
+        confirm_id = f"c{self.confirm_count}"
+        # A Future is an empty box we can wait on. answer_confirm() fills it
+        # when the 3DS's reply arrives through the read loop.
+        answer = asyncio.get_running_loop().create_future()
+        client.confirm = (confirm_id, answer)
+        try:
+            await client.send({"t": "confirm_request", "id": confirm_id,
+                               "items": [b.label for b in buttons], "seconds": CONFIRM_SECONDS})
+            result = await asyncio.wait_for(answer, CONFIRM_SECONDS + CONFIRM_GRACE)
+        except asyncio.TimeoutError:
+            # The 3DS should have said "timeout" itself; close its card in case it's stuck.
+            result = "timeout"
+            await self.send_quietly(client, {"t": "confirm_close", "id": confirm_id})
+        finally:
+            client.confirm = None
+        log.info("%s confirm %s: %s", client.addr, confirm_id, result)
+        self.note("confirm", device=client.device, buttons=[b.id for b in buttons], answer=result)
+        return result
+
+    def answer_confirm(self, client: Client, msg: dict):
+        """The 3DS answered a confirm card: {"t": "confirm", "id": "c1", "ok": true}."""
+        if client.confirm is None:
+            return   # no card is up (it may have timed out already)
+        confirm_id, answer = client.confirm
+        if msg.get("id") != confirm_id or answer.done():
+            return   # an answer to an old card
+        if msg.get("ok") is True:
+            answer.set_result("yes")
+        else:
+            answer.set_result("timeout" if msg.get("timeout") is True else "no")
+
+    async def show_press(self, client: Client, ok: bool, text: str):
+        """Tell the 3DS about one of Claude's presses, for a line in the chat."""
+        await self.send_quietly(client, {"t": "chat_action", "ok": ok, "text": text})
 
     async def push_deck_to_all(self):
         """Send the current deck to every paired 3DS, e.g. after config.json changed."""
