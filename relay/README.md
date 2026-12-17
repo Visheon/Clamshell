@@ -31,4 +31,15 @@ The 3DS only sends "page and slot", so the relay can only ever run what this fil
 
 Each page has an `id`, a `name` and a `grid` (`3x2`, `3x3` or `4x3`). Each button has a `slot`
 (counted from 0, left to right, then top to bottom), a unique `id`, a `label` and an `action`.
-`claude_allowed`, `ask_first` and `description` are read now but only used from milestone 5.
+
+## Claude presses buttons
+
+Ask Claude for something a button does ("open Spotify and pause the music") and it presses it.
+
+- `"claude_allowed": true` lets Claude press a button. Without it, only you can. Page buttons are never offered.
+- `"description"` tells Claude what the button does, so write it the way you would ask for it.
+- `"ask_first"` shows a confirm card on the 3DS first: A runs, B cancels, 20 seconds with no answer cancels.
+  It is on by default for `launch` and `hotkey` buttons; set `"ask_first": false` to skip the card.
+- The relay checks every button Claude names against this file again before running it.
+- Every tap, every press Claude asks for and every confirm or cancel goes in
+  `%APPDATA%\Clamshell\actions.log`, one JSON line each.

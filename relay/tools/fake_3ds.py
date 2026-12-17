@@ -3,6 +3,7 @@
 Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --code 123456       pair, using the code in the relay window
   py tools/fake_3ds.py --ask "Hi Claude"   ask a question (once paired)
+  py tools/fake_3ds.py --ask "open spotify" Claude presses buttons; answer y/n to confirm
   py tools/fake_3ds.py --press media:1     tap slot 1 on the "media" page
   py tools/fake_3ds.py                      just say hello and ping
 The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its SD card.
@@ -61,6 +62,13 @@ class Link:
         return msg
 
     
+def answer_confirm(link, msg):
+    """The relay wants a yes or no before Claude's ask-first buttons run, like A / B on the 3DS."""
+    link.send({"t": "typing"})   # we stop pinging while input() waits, so ask for more time
+    answer = input(f"Claude wants to press: {', '.join(msg['items'])}. Run them? [y/N] ")
+    link.send({"t": "confirm", "id": msg["id"], "ok": answer.strip().lower() == "y"})
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", help="skip discovery and connect here")
@@ -101,8 +109,12 @@ def main():
             pass
     elif args.ask:
         link.send({"t": "chat", "text": args.ask})
-        while link.recv()["t"] not in ("chat_reply", "chat_error"):
-            pass  # chat_status "thinking" comes first
+        while True:
+            msg = link.recv()   # chat_status "thinking" comes first, then maybe chat_action lines
+            if msg["t"] == "confirm_request":
+                answer_confirm(link, msg)
+            elif msg["t"] in ("chat_reply", "chat_error"):
+                break
     else:
         link.send({"t": "ping"})
         link.recv()
