@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from . import VERSION
+from .actions import ActionError
 from .claude import ClaudeError
 from .pairing import PairingError
 from .protocol import MAX_LINE, TCP_PORT, decode, encode
@@ -14,6 +15,7 @@ IDLE_TIMEOUT = 15.0      # seconds of silence before we drop a client (3DS pings
 TYPING_TIMEOUT = 300.0   # the 3DS can't ping while its keyboard is open, so wait longer
 MAX_PROMPT_CHARS = 1000  # longest question passed on to Claude
 MAX_HISTORY = 20         # messages of chat history kept per 3DS (10 questions + answers)
+CONFIG_CHECK_EVERY = 2.0 # seconds between looks at config.json for changes
 
 
 class Client:
@@ -37,10 +39,12 @@ class Client:
 
 
 class RelayServer:
-    def __init__(self, pc_name: str, pairing, chat=None):
+    def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
+        self.config = config     # a ConfigFile (config.py), or None for no deck
+        self.actions = actions   # an Actions (actions.py) that runs the buttons
         self.clients = set()
         self.histories = {}      # device id -> chat history, so a chat survives a reconnect
 
@@ -108,6 +112,8 @@ class RelayServer:
                 client.chat_task.cancel()
             client.history.clear()
             log.info("%s started a new chat", client.addr)
+        elif kind == "press":
+            await self.press(client, msg.get("page"), msg.get("slot"))
         else:
             log.warning("%s sent unknown message type %r", client.addr, kind)
 
@@ -117,6 +123,8 @@ class RelayServer:
         client.history = self.histories.setdefault(device, [])
         await client.send({"t": "welcome", "name": self.pc_name, "relay": VERSION,
                            "chat": self.chat is not None})
+        if self.config:
+            await client.send(self.config.deck.for_3ds())
 
     async def pair(self, client: Client, code):
         try:
@@ -169,3 +177,53 @@ class RelayServer:
             await client.send(msg)
         except (ConnectionError, RuntimeError):
             log.info("%s left before the reply arrived", client.addr)
+
+    # ---- Deck buttons ----
+
+    async def press(self, client: Client, page, slot):
+        """A button was tapped on the 3DS. Look it up in our own config and run it."""
+        if not isinstance(page, str) or isinstance(slot, bool) or not isinstance(slot, int):
+            return  # not a real press message
+        result = {"t": "action_result", "page": page, "slot": slot}
+        button = self.config.deck.find(page, slot) if self.config else None
+        if button is None:
+            # The 3DS has an old deck: say so, and send it the current one.
+            log.warning("%s pressed %s/%s, but there is no button there", client.addr, page, slot)
+            await client.send({**result, "ok": False, "text": "That button is gone. Deck updated."})
+            if self.config:
+                await client.send(self.config.deck.for_3ds())
+            return
+
+        action = button.action
+        if action["type"] == "page":
+            # Switching pages happens on the 3DS; we just tell it where to go.
+            await client.send({**result, "ok": True, "text": "", "show": action["page"]})
+            return
+        try:
+            # Windows calls can block for a moment, so run them in a worker thread
+            # and keep the event loop free for the other connections.
+            done = await asyncio.to_thread(self.actions.run, action)
+        except ActionError as e:
+            log.warning("%s pressed %r: %s", client.addr, button.id, e)
+            await client.send({**result, "ok": False, "text": f"{button.label}: {e}"})
+            return
+        except Exception:
+            log.exception("action %r failed", button.id)
+            await client.send({**result, "ok": False, "text": f"{button.label}: failed on the PC"})
+            return
+        log.info("%s pressed %r: %s", client.addr, button.id, done)
+        await client.send({**result, "ok": True, "text": f"{button.label}: {done}"})
+
+    async def push_deck_to_all(self):
+        """Send the current deck to every paired 3DS, e.g. after config.json changed."""
+        msg = self.config.deck.for_3ds()
+        for client in list(self.clients):
+            if client.device is not None:
+                await self.send_quietly(client, msg)
+
+    async def watch_config(self, every: float = CONFIG_CHECK_EVERY):
+        """Runs forever: when you save config.json, load it and update every 3DS."""
+        while True:
+            await asyncio.sleep(every)
+            if self.config.reload_if_changed():
+                await self.push_deck_to_all()
