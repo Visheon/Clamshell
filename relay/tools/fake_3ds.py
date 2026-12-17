@@ -3,6 +3,7 @@
 Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --code 123456       pair, using the code in the relay window
   py tools/fake_3ds.py --ask "Hi Claude"   ask a question (once paired)
+  py tools/fake_3ds.py --press media:1     tap slot 1 on the "media" page
   py tools/fake_3ds.py                      just say hello and ping
 The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its SD card.
 """
@@ -65,6 +66,7 @@ def main():
     parser.add_argument("--host", help="skip discovery and connect here")
     parser.add_argument("--code", help="pairing code shown in the relay window")
     parser.add_argument("--ask", help="question to send to Claude")
+    parser.add_argument("--press", metavar="PAGE:SLOT", help="tap a deck button, e.g. main:0")
     args = parser.parse_args()
 
     if args.host:
@@ -90,8 +92,14 @@ def main():
         TOKEN_FILE.write_text(reply["token"])
         print(f"paired, token saved in {TOKEN_FILE.name}")
         link.recv()  # the welcome that follows
+    link.recv()  # the deck, which always comes straight after the welcome
 
-    if args.ask:
+    if args.press:
+        page, _, slot = args.press.partition(":")
+        link.send({"t": "press", "page": page, "slot": int(slot)})
+        while link.recv()["t"] != "action_result":
+            pass
+    elif args.ask:
         link.send({"t": "chat", "text": args.ask})
         while link.recv()["t"] not in ("chat_reply", "chat_error"):
             pass  # chat_status "thinking" comes first
