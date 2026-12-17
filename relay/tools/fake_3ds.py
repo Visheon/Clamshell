@@ -1,8 +1,12 @@
 """A pretend 3DS for testing the relay from the PC, no console needed.
 
-Run from the relay folder:  py tools/fake_3ds.py
-It discovers the relay over UDP (or uses --host), says hello and pings a few times.
+Run from the relay folder while the relay runs:
+  py tools/fake_3ds.py --code 123456       pair, using the code in the relay window
+  py tools/fake_3ds.py --ask "Hi Claude"   ask a question (once paired)
+  py tools/fake_3ds.py                      just say hello and ping
+The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its SD card.
 """
+
 
 import argparse
 import json
@@ -13,6 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from clamshell_relay.protocol import DISCOVERY_PORT, DISCOVERY_REQUEST, TCP_PORT  # noqa: E402
+
+TOKEN_FILE = Path(__file__).resolve().parent / "fake_3ds_token.txt"
 
 
 def discover(timeout=2.0):
@@ -34,10 +40,31 @@ def discover(timeout=2.0):
     return ip, reply["port"], reply["name"]
 
 
+class Link:
+    """A tiny line-based JSON connection, the same format the 3DS uses."""
+
+    def __init__(self, ip, port):
+        self.sock = socket.create_connection((ip, port), timeout=60)
+        self.file = self.sock.makefile("rwb")
+
+    def send(self, msg):
+        self.file.write((json.dumps(msg) + "\n").encode("utf-8"))
+        self.file.flush()
+
+    def recv(self):
+        line = self.file.readline()
+        if not line:
+            sys.exit("The relay closed the connection.")
+        msg = json.loads(line)
+        print("<-", msg)
+        return msg
+
+    
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", help="skip discovery and connect here")
-    parser.add_argument("--pings", type=int, default=3)
+    parser.add_argument("--code", help="pairing code shown in the relay window")
+    parser.add_argument("--ask", help="question to send to Claude")
     args = parser.parse_args()
 
     if args.host:
@@ -46,15 +73,31 @@ def main():
         ip, port, name = discover()
         print(f"found relay {name!r} at {ip}:{port}")
 
-    with socket.create_connection((ip, port), timeout=5) as s:
-        f = s.makefile("rwb")
-        f.write(b'{"t":"hello","app":"fake-3ds"}\n'); f.flush()
-        print("<-", f.readline().decode().strip())
-        for _ in range(args.pings):
-            f.write(b'{"t":"ping"}\n'); f.flush()
-            print("<-", f.readline().decode().strip())
-            time.sleep(1)
+    link = Link(ip, port)
+    hello = {"t": "hello", "app": "fake-3ds"}
+    if TOKEN_FILE.exists():
+        hello["token"] = TOKEN_FILE.read_text().strip()
+    link.send(hello)
+    reply = link.recv()
 
+    if reply["t"] == "pair_needed":
+        if not args.code:
+            sys.exit("Not paired yet. Run again with --code and the code from the relay window.")
+        link.send({"t": "pair", "code": args.code})
+        reply = link.recv()
+        if reply["t"] != "paired":
+            sys.exit("Pairing failed.")
+        TOKEN_FILE.write_text(reply["token"])
+        print(f"paired, token saved in {TOKEN_FILE.name}")
+        link.recv()  # the welcome that follows
+
+    if args.ask:
+        link.send({"t": "chat", "text": args.ask})
+        while link.recv()["t"] not in ("chat_reply", "chat_error"):
+            pass  # chat_status "thinking" comes first
+    else:
+        link.send({"t": "ping"})
+        link.recv()
 
 if __name__ == "__main__":
     main()

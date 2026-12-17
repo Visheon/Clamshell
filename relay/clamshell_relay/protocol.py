@@ -15,7 +15,7 @@ MAX_LINE = 64 * 1024    # longest line we accept, so a bad client can't eat RAM
 
 def encode(msg: dict) -> bytes:
     """Turn a dict into one line of bytes ready to send."""
-    return (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
+    return (json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def decode(line: bytes) -> dict:

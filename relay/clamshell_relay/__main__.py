@@ -2,20 +2,38 @@
 
 import argparse
 import asyncio
+import getpass
 import logging
+import os
 import socket
 
+import anthropic
+
 from . import VERSION
+from .apikey import forget_key, load_key, save_key
+from .claude import DEFAULT_MODEL, ClaudeChat
 from .discovery import start_discovery
+from .pairing import Pairing, default_path
 from .protocol import TCP_PORT
 from .server import RelayServer
 
+def make_chat(model: str):
+    """A ClaudeChat if we have an API key, else None (the deck still works without one)."""
+    key = load_key() or os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        logging.warning("No Anthropic API key, so chat is off. Add one with: "
+                        "py -m clamshell_relay --set-key")
+        return None
+    return ClaudeChat(anthropic.AsyncAnthropic(api_key=key), model)
 
-async def main(pc_name: str, port: int):
-    relay = RelayServer(pc_name)
+
+async def main(pc_name: str, port: int, model: str):
+    pairing = Pairing(default_path())
+    relay = RelayServer(pc_name, pairing, make_chat(model))
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
     logging.info("Clamshell relay %s running as %r. Press Ctrl+C to stop.", VERSION, pc_name)
+    logging.info("Pairing code: %s (type it on the 3DS when it asks)", pairing.code)
     try:
         async with server:
             await server.serve_forever()
@@ -27,11 +45,27 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Clamshell relay")
     parser.add_argument("--name", default=socket.gethostname(), help="name shown on the 3DS")
     parser.add_argument("--port", type=int, default=TCP_PORT, help="TCP port")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Claude model for chat")
+    parser.add_argument("--set-key", action="store_true", help="save your Anthropic API key and exit")
+    parser.add_argument("--forget-key", action="store_true", help="delete the saved API key and exit")
+    parser.add_argument("--unpair-all", action="store_true", help="unpair every 3DS and exit")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s",
                         datefmt="%H:%M:%S")
-    try:
-        asyncio.run(main(args.name, args.port))
-    except KeyboardInterrupt:
-        pass
+    if args.set_key:
+        key = getpass.getpass("Paste your Anthropic API key (it won't show) and press Enter: ").strip()
+        if key:
+            save_key(key)
+            print("Saved in Windows Credential Manager.")
+    elif args.forget_key:
+        forget_key()
+        print("API key deleted.")
+    elif args.unpair_all:
+        Pairing(default_path()).forget_all()
+        print("Every 3DS is unpaired. Each one needs a new pairing code.")
+    else:
+        try:
+            asyncio.run(main(args.name, args.port, args.model))
+        except KeyboardInterrupt:
+            pass

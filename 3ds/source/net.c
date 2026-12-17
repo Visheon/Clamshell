@@ -1,5 +1,6 @@
 #include "net.h"
 #include "discovery.h"
+#include "store.h"
 
 #include <3ds.h>
 #include <errno.h>
@@ -23,7 +24,7 @@
 #define RETRY_DELAY       2000
 
 #define SOC_BUFFER_SIZE 0x100000 // 1 MB handed to the socket service (must be 4 KB aligned)
-#define RX_SIZE 4096
+#define RX_SIZE 16384 // big enough for a long Claude reply on one line
 
 // ---- State, all private to this file ("static") ----
 static u32 *soc_buffer;
@@ -37,6 +38,8 @@ static RelayInfo relay;
 static char rx[RX_SIZE];         // bytes received but not yet split into lines
 static int rx_len;
 static char status[96];
+static NetHandler handler;       // where chat messages go (set by main.c)
+static bool sent_token;          // did our last hello include a saved token?
 
 static void set_state(NetState s, const char *text)
 {
@@ -68,6 +71,8 @@ static void fail(const char *why)
 // Turn a jansson object into one line and send it. Returns false on error.
 static bool send_json(json_t *msg)
 {
+    if (!msg)
+        return false;   // json_pack returns NULL on bad input (e.g. broken UTF-8)
     char *text = json_dumps(msg, JSON_COMPACT);
     json_decref(msg);
     if (!text)
@@ -87,14 +92,32 @@ static void handle_line(const char *line)
         return;
     const char *t = json_string_value(json_object_get(msg, "t"));
 
-    if (t && strcmp(t, "welcome") == 0) {
+    if (!t) {
+        // not a message we can understand: ignore it
+    } else if (strcmp(t, "welcome") == 0) {
         const char *name = json_string_value(json_object_get(msg, "name"));
         if (name) {
             strncpy(relay.name, name, sizeof relay.name - 1);
             relay.name[sizeof relay.name - 1] = '\0';
         }
-        failures = 0;
+                failures = 0;
         set_state(NET_CONNECTED, "Connected");
+    } else if (strcmp(t, "pair_needed") == 0) {
+        // If we sent a token and still got this, the PC forgot us: drop the old token.
+        if (sent_token)
+            store_forget(relay.name);
+        failures = 0;
+        set_state(NET_NEED_PAIR, "Enter the pairing code shown on your PC");
+    } else if (strcmp(t, "paired") == 0) {
+        const char *token = json_string_value(json_object_get(msg, "token"));
+        if (token && !store_save_token(relay.name, token))
+            set_state(NET_NEED_PAIR, "Paired, but could not save to the SD card");
+        // A "welcome" follows straight after, which moves us to NET_CONNECTED.
+    } else if (strcmp(t, "pair_failed") == 0) {
+        const char *reason = json_string_value(json_object_get(msg, "reason"));
+        set_state(NET_NEED_PAIR, reason ? reason : "Wrong code");
+    } else if (strcmp(t, "pong") != 0 && handler) {
+        handler(t, msg);   // chat messages and anything else: main.c decides
     }
     // "pong" needs no action: receiving anything already updated last_rx.
     json_decref(msg);
@@ -219,6 +242,10 @@ void net_update(void)
             fail("PC refused the connection");
         } else if (r > 0 && (p.revents & POLLOUT)) {
             json_t *hello = json_pack("{s:s, s:s}", "t", "hello", "app", APP_VERSION);
+            const char *token = store_token_for(relay.name);
+            sent_token = token != NULL;
+            if (token)
+                json_object_set_new(hello, "token", json_string(token));
             if (!send_json(hello)) {
                 fail("Could not say hello");
                 break;
@@ -231,16 +258,18 @@ void net_update(void)
         break;
     }
     case NET_HANDSHAKE:
+    case NET_NEED_PAIR:
     case NET_CONNECTED:
         if (!receive_lines()) {
             fail("Connection lost");
             break;
         }
+        now = osGetTime();   // receive_lines() set last_rx to a newer time than "now"
         if (state == NET_HANDSHAKE && osGetTime() - state_since > HANDSHAKE_TIMEOUT) {
             fail("No welcome from the PC");
             break;
         }
-        if (state == NET_CONNECTED) {
+        if (state == NET_CONNECTED || state == NET_NEED_PAIR) {
             if (now - last_rx > SILENCE_LIMIT) {
                 fail("PC stopped answering");
             } else if (now - last_ping > PING_EVERY) {
@@ -255,6 +284,31 @@ void net_update(void)
             set_state(NET_NO_WIFI, "Waiting for Wi-Fi...");
         break;
     }
+}
+
+bool net_send(json_t *msg)
+{
+    if (state != NET_HANDSHAKE && state != NET_NEED_PAIR && state != NET_CONNECTED) {
+        json_decref(msg);
+        return false;
+    }
+    if (send_json(msg))
+        return true;
+    fail("Connection lost");
+    return false;
+}
+
+void net_set_handler(NetHandler h)
+{
+    handler = h;
+}
+
+void net_resume(void)
+{
+    // Pretend we just heard from the PC, and ping on the next update to check
+    // the link is still alive. If it isn't, the silence check catches it.
+    last_rx = osGetTime();
+    last_ping = 0;
 }
 
 NetState    net_state(void)       { return state; }

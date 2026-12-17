@@ -14,3 +14,6 @@ __pycache__/
 .vscode/ipch/
 Thumbs.db
 .DS_Store
+
+# Fake 3DS pairing token (relay/tools)
+relay/tools/fake_3ds_token.txt
