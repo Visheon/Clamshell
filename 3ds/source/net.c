@@ -264,6 +264,7 @@ void net_update(void)
             fail("Connection lost");
             break;
         }
+        now = osGetTime();   // receive_lines() set last_rx to a newer time than "now"
         if (state == NET_HANDSHAKE && osGetTime() - state_since > HANDSHAKE_TIMEOUT) {
             fail("No welcome from the PC");
             break;

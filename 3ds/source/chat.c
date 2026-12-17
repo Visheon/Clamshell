@@ -181,3 +181,43 @@ void chat_scroll(int delta)
     if (scroll_top < 0)
         scroll_top = 0;
 }
+
+// ---- Drawing ----
+
+void chat_draw(const Theme *theme)
+{
+    if (line_count == 0 && !waiting) {
+        ui_text("Ask Claude anything.", TOP_W / 2, 100, 0.6f, C2D_AlignCenter, theme->text);
+        ui_text("Press Y or tap Ask Claude below.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
+        return;
+    }
+
+    for (int row = 0; row < VISIBLE; row++) {
+        int i = scroll_top + row;
+        float y = AREA_Y + row * LINE_H;
+        if (i < line_count) {
+            const Line *line = &lines[i];
+            u32 color = line->style == STYLE_YOU    ? theme->accent
+                      : line->style == STYLE_CLAUDE ? theme->good
+                      : line->style == STYLE_ERROR  ? theme->bad
+                      : theme->text;
+            if (line->text[0])
+                ui_text(line->text, AREA_X, y, TEXT_SIZE, 0, color);
+        } else if (i == line_count && waiting) {
+            // Animated dots: 0 to 3 of them, changing every 400 ms.
+            static const char *dots[] = { "Claude is thinking", "Claude is thinking.",
+                                          "Claude is thinking..", "Claude is thinking..." };
+            ui_text(dots[(osGetTime() / 400) % 4], AREA_X, y, TEXT_SIZE, 0, theme->muted);
+        }
+    }
+
+    // Scroll bar on the right, only when there's more than one screen of text.
+    int total = line_count + 1;
+    if (total > VISIBLE) {
+        float track_h = SCREEN_H - AREA_Y - 8;
+        float bar_h = track_h * VISIBLE / total;
+        float bar_y = AREA_Y + (track_h - bar_h) * scroll_top / (total - VISIBLE);
+        C2D_DrawRectSolid(TOP_W - 6, AREA_Y, 0, 3, track_h, theme->border);
+        C2D_DrawRectSolid(TOP_W - 6, bar_y, 0, 3, bar_h, theme->muted);
+    }
+}
