@@ -2,6 +2,7 @@
 #include <3ds.h>       // libctru: system services (graphics setup, input, apt)
 #include <citro2d.h>   // citro2d: 2D drawing on top of the 3DS GPU
 #include "chat.h"
+#include "confirm.h"
 #include "deck.h"
 #include "keyboard.h"
 #include "net.h"
@@ -21,10 +22,10 @@ static void on_apt_event(APT_HookType hook, void *param)
 }
 
 // net.c passes every message it doesn't handle itself to this function.
-// Deck messages go to the deck, the rest to the chat.
+// Confirm cards first, then deck messages, and the rest to the chat.
 static void on_net_message(const char *type, json_t *msg)
 {
-    if (!deck_handle(type, msg))
+    if (!confirm_handle(type, msg) && !deck_handle(type, msg))
         chat_handle(type, msg);
 }
 
@@ -103,6 +104,7 @@ int main(void)
     net_set_handler(on_net_message);
     chat_init();
     deck_init();
+    confirm_init();
     aptHookCookie cookie;
     aptHook(&cookie, on_apt_event, NULL);
 
@@ -127,11 +129,25 @@ int main(void)
         NetState state = net_ok ? net_state() : NET_NO_WIFI;
         chat_update(state == NET_CONNECTED);
         deck_update(state == NET_CONNECTED);
+        confirm_update(state == NET_CONNECTED);
 
         // Input. The keyboard takes over the screens, so this runs before the frame starts.
         if (state == NET_NEED_PAIR) {
             if ((down & KEY_A) || (tapped && ui_hit(BTN_MAIN, touch)))
                 ask_pairing_code();
+        } else if (state == NET_CONNECTED && confirm_active()) {
+            // Claude is waiting on the confirm card: A runs, B cancels, and the
+            // deck can't be tapped until it is gone.
+            if (down & KEY_A)
+                confirm_answer(true);
+            else if (down & KEY_B)
+                confirm_answer(false);
+            else if (tapped)
+                confirm_tap(touch);
+            if (repeat & (KEY_DUP | KEY_CPAD_UP))
+                chat_scroll(-1);
+            if (repeat & (KEY_DDOWN | KEY_CPAD_DOWN))
+                chat_scroll(1);
         } else if (state == NET_CONNECTED) {
             if ((down & KEY_Y) && !chat_busy())
                 ask_claude();
@@ -167,7 +183,9 @@ int main(void)
         // Bottom screen: buttons for whatever the top screen shows.
         C2D_TargetClear(bottom, theme.bg);
         C2D_SceneBegin(bottom);
-        if (state == NET_CONNECTED) {
+        if (state == NET_CONNECTED && confirm_active()) {
+            confirm_draw(&theme);
+        } else if (state == NET_CONNECTED) {
             deck_draw(&theme);
             C2D_DrawRectSolid(BTN_NEW_CHAT.x, BTN_NEW_CHAT.y, 0, BTN_NEW_CHAT.w, BTN_NEW_CHAT.h, theme.border);
             ui_text("New chat", BTN_NEW_CHAT.x + BTN_NEW_CHAT.w / 2, BTN_NEW_CHAT.y + 4, 0.42f,
