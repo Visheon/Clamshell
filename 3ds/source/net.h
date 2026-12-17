@@ -3,6 +3,7 @@
 // moves a small state machine along (find PC, connect, say hello, keep alive).
 #pragma once
 #include <stdbool.h>
+#include <jansson.h>
 
 #define APP_VERSION "0.1.0"
 
@@ -11,6 +12,7 @@ typedef enum {
     NET_SEARCHING,   // broadcasting, waiting for a relay to answer
     NET_CONNECTING,  // TCP connect in progress
     NET_HANDSHAKE,   // connected, sent hello, waiting for welcome
+    NET_NEED_PAIR,   // connected, but the PC wants the pairing code first
     NET_CONNECTED,   // welcome received, pinging every few seconds
     NET_RETRY_WAIT,  // something failed, short pause before trying again
 } NetState;
@@ -24,3 +26,15 @@ NetState    net_state(void);
 const char *net_status_text(void);  // one line for the screen, e.g. "Connected"
 const char *net_pc_name(void);      // PC name once known, else ""
 const char *net_pc_ip(void);        // PC address once known, else ""
+
+// Send one message to the relay. Takes ownership of msg (frees it).
+// Returns false if we're not connected or the send failed.
+bool net_send(json_t *msg);
+
+// Messages the link itself doesn't use (chat_reply and so on) go to this function.
+typedef void (*NetHandler)(const char *type, json_t *msg);
+void net_set_handler(NetHandler handler);
+
+// Call after the app was frozen for a while (the keyboard was open), so the
+// silence doesn't count as a dead link.
+void net_resume(void);
