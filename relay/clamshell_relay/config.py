@@ -33,9 +33,9 @@ class Button:
     slot: int
     label: str
     action: dict
-    claude_allowed: bool   # used from milestone 5: may Claude press this?
-    ask_first: bool        # used from milestone 5: confirm on the 3DS first?
-    description: str       # used from milestone 5: tells Claude what the button does
+    claude_allowed: bool   # may Claude press this?
+    ask_first: bool        # confirm on the 3DS before Claude's press runs?
+    description: str       # tells Claude what the button does
 
 
 @dataclass
@@ -57,6 +57,20 @@ class Deck:
             if page.id == page_id:
                 return page.buttons.get(slot)
         return None
+
+    def find_by_id(self, button_id) -> Button | None:
+        """The button with this id, or None. Claude names buttons by id, not by slot."""
+        for page in self.pages:
+            for button in page.buttons.values():
+                if button.id == button_id:
+                    return button
+        return None
+
+    def claude_buttons(self) -> list[Button]:
+        """The buttons Claude may press: "claude_allowed" and not just a page switch."""
+        return [button for page in self.pages
+                for button in sorted(page.buttons.values(), key=lambda b: b.slot)
+                if button.claude_allowed and button.action["type"] != "page"]
 
     def for_3ds(self) -> dict:
         """The "deck" message: only what the 3DS needs to draw, never the actions."""

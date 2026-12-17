@@ -35,6 +35,19 @@ class ParseTests(unittest.TestCase):
                          {"slot": 0, "label": "Spotify", "kind": "launch"})
         self.assertNotIn("spotify:", json.dumps(msg))  # the target stays on the PC
 
+    def test_find_by_id(self):
+        deck, _ = parse_deck(STARTER_CONFIG)
+        self.assertEqual(deck.find_by_id("next").label, "Next")
+        self.assertIsNone(deck.find_by_id("nope"))
+
+    def test_claude_buttons_skip_disallowed_and_page_buttons(self):
+        deck, _ = parse_deck({"pages": [page([
+            button(0, "yes", claude_allowed=True),
+            button(1, "no"),
+            button(2, "go", claude_allowed=True, action={"type": "page", "page": "main"}),
+        ])]})
+        self.assertEqual([b.id for b in deck.claude_buttons()], ["yes"])
+
     def test_ask_first_defaults(self):
         deck, _ = parse_deck({"pages": [page([
             button(0, "a", action={"type": "launch", "target": "x.exe"}),
