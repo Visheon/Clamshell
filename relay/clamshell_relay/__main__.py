@@ -12,7 +12,7 @@ import anthropic
 from pathlib import Path
 
 from . import VERSION
-from . import actionlog, config
+from . import actionlog, config, voice
 from .actions import Actions
 from .apikey import forget_key, load_key, save_key
 from .claude import DEFAULT_MODEL, ClaudeChat
@@ -31,14 +31,17 @@ def make_chat(model: str):
     return ClaudeChat(anthropic.AsyncAnthropic(api_key=key), model)
 
 
-async def main(pc_name: str, port: int, model: str, config_path: Path):
+async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_model: str | None):
     pairing = Pairing(default_path())
     deck = config.ConfigFile(config_path)
     log_file = actionlog.ActionLog(actionlog.default_path())
-    relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions(), log_file)
+    transcriber = voice.Transcriber(whisper_model) if whisper_model else None
+    relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions(), log_file, transcriber)
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
     watcher = asyncio.create_task(relay.watch_config())
+    # The speech model loads when you hold A; this frees it again after 5 quiet minutes.
+    voice_watcher = asyncio.create_task(relay.watch_voice()) if transcriber else None
     logging.info("Clamshell relay %s running as %r. Press Ctrl+C to stop.", VERSION, pc_name)
     logging.info("Deck buttons come from %s (save it and the 3DS updates)", config_path)
     logging.info("Every press is logged in %s", log_file.path)
@@ -48,6 +51,8 @@ async def main(pc_name: str, port: int, model: str, config_path: Path):
             await server.serve_forever()
     finally:
         watcher.cancel()
+        if voice_watcher:
+            voice_watcher.cancel()
         discovery.close()
 
 
@@ -58,6 +63,9 @@ if __name__ == "__main__":
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Claude model for chat")
     parser.add_argument("--config", type=Path, default=config.default_path(),
                         help="deck file (made with starter buttons if missing)")
+    parser.add_argument("--whisper-model", default=voice.DEFAULT_MODEL,
+                        help="speech model for voice, e.g. base.en or small.en")
+    parser.add_argument("--no-voice", action="store_true", help="turn voice input off")
     parser.add_argument("--set-key", action="store_true", help="save your Anthropic API key and exit")
     parser.add_argument("--forget-key", action="store_true", help="delete the saved API key and exit")
     parser.add_argument("--unpair-all", action="store_true", help="unpair every 3DS and exit")
@@ -78,7 +86,8 @@ if __name__ == "__main__":
         print("Every 3DS is unpaired. Each one needs a new pairing code.")
     else:
         try:
-            asyncio.run(main(args.name, args.port, args.model, args.config))
+            asyncio.run(main(args.name, args.port, args.model, args.config,
+                             None if args.no_voice else args.whisper_model))
         except KeyboardInterrupt:
             pass
         except config.ConfigError as e:

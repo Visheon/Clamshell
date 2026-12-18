@@ -25,6 +25,7 @@
 
 #define SOC_BUFFER_SIZE 0x100000 // 1 MB handed to the socket service (must be 4 KB aligned)
 #define RX_SIZE 16384 // big enough for a long Claude reply on one line
+#define TX_SIZE 131072 // bytes waiting to go out: about 4 seconds of voice
 
 // ---- State, all private to this file ("static") ----
 static u32 *soc_buffer;
@@ -37,6 +38,8 @@ static int failures;             // connection failures in a row
 static RelayInfo relay;
 static char rx[RX_SIZE];         // bytes received but not yet split into lines
 static int rx_len;
+static char tx[TX_SIZE];         // bytes queued to send but not sent yet
+static int tx_len;
 static char status[96];
 static NetHandler handler;       // where chat messages go (set by main.c)
 static bool sent_token;          // did our last hello include a saved token?
@@ -55,6 +58,7 @@ static void close_socket(void)
         sock = -1;
     }
     rx_len = 0;
+    tx_len = 0;
 }
 
 // Drop the connection and wait a moment. After two failures in a row the
@@ -68,7 +72,36 @@ static void fail(const char *why)
     set_state(NET_RETRY_WAIT, why);
 }
 
-// Turn a jansson object into one line and send it. Returns false on error.
+// Send as much of the queue as the socket takes right now. The socket is
+// non-blocking, so send() may take only part of it (or nothing, with EAGAIN
+// when the system's own buffer is full); the rest waits for the next frame.
+// Returns false if the connection is broken.
+static bool flush_tx(void)
+{
+    while (tx_len > 0) {
+        int n = send(sock, tx, tx_len, 0);
+        if (n < 0)
+            return errno == EAGAIN || errno == EWOULDBLOCK;  // full for now: try later
+        if (n == 0)
+            return true;                   // nothing taken this time: try next frame
+        tx_len -= n;
+        memmove(tx, tx + n, tx_len);   // slide what's left to the front
+    }
+    return true;
+}
+
+// Add bytes to the end of the queue and try to send them straight away.
+// Returns false if the queue is full (the PC stopped reading) or the link broke.
+static bool queue_bytes(const void *data, size_t len)
+{
+    if (len > (size_t)(TX_SIZE - tx_len))
+        return false;
+    memcpy(tx + tx_len, data, len);
+    tx_len += len;
+    return flush_tx();
+}
+
+// Turn a jansson object into one line and queue it. Returns false on error.
 static bool send_json(json_t *msg)
 {
     if (!msg)
@@ -79,9 +112,9 @@ static bool send_json(json_t *msg)
         return false;
     size_t len = strlen(text);
     text[len] = '\n';   // json_dumps leaves room for '\0'; swap it for the newline
-    int sent = send(sock, text, len + 1, 0);
+    bool ok = queue_bytes(text, len + 1);
     free(text);
-    return sent == (int)(len + 1);   // messages are tiny, so a short send counts as failure
+    return ok;
 }
 
 // Handle one complete line from the relay.
@@ -260,7 +293,7 @@ void net_update(void)
     case NET_HANDSHAKE:
     case NET_NEED_PAIR:
     case NET_CONNECTED:
-        if (!receive_lines()) {
+        if (!flush_tx() || !receive_lines()) {
             fail("Connection lost");
             break;
         }
@@ -293,6 +326,16 @@ bool net_send(json_t *msg)
         return false;
     }
     if (send_json(msg))
+        return true;
+    fail("Connection lost");
+    return false;
+}
+
+bool net_send_bytes(const void *data, size_t len)
+{
+    if (state != NET_CONNECTED)
+        return false;
+    if (queue_bytes(data, len))
         return true;
     fail("Connection lost");
     return false;

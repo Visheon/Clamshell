@@ -21,6 +21,7 @@ from clamshell_relay.discovery import start_discovery
 from clamshell_relay.pairing import Pairing
 from clamshell_relay.protocol import DISCOVERY_REQUEST, decode, encode
 from clamshell_relay.server import RelayServer
+from clamshell_relay.voice import VoiceError
 
 
 def free_port(kind):
@@ -62,6 +63,29 @@ class FakeActions:
         return "done"
 
 
+class FakeVoice:
+    """Stands in for Transcriber: no model, it "hears" whatever self.text says."""
+
+    def __init__(self):
+        self.text = "hello"
+        self.heard = []   # (number of bytes, rate, hint) for every recording
+        self.loads = 0    # how many times load() was called
+        self.idle_checks = []
+
+    def load(self):
+        self.loads += 1
+
+    def unload_if_idle(self, idle):
+        self.idle_checks.append(idle)
+        return False
+
+    def transcribe(self, data, rate, hint=""):
+        self.heard.append((len(data), rate, hint))
+        if self.text == "fail":
+            raise VoiceError("pretend voice failure")
+        return self.text
+
+
 class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -73,8 +97,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.log = ActionLog(Path(self.tmp.name) / "actions.log")
         self.tcp_port = free_port(socket.SOCK_STREAM)
         self.udp_port = free_port(socket.SOCK_DGRAM)
+        self.voice = FakeVoice()
         self.relay = RelayServer("TEST-PC", self.pairing, self.chat, self.config, self.actions,
-                                 self.log)
+                                 self.log, self.voice)
         self.server = await self.relay.start("127.0.0.1", self.tcp_port)
         self.discovery = await start_discovery("TEST-PC", self.tcp_port, self.udp_port, "127.0.0.1")
         self.writers = []
@@ -364,6 +389,110 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await self.recv(reader)
         entry = self.log.read()[0]
         self.assertEqual((entry["by"], entry["button"], entry["ok"]), ("tap", "next", True))
+
+    # ---- voice ----
+    async def talk(self, writer, seconds, rate=16360, chunk=3272):
+        """Send a recording of this many seconds of silence, like holding A on the 3DS."""
+        await self.send(writer, {"t": "voice_start", "rate": rate})
+        left = int(seconds * rate) * 2
+        while left > 0:
+            size = min(chunk, left)
+            # The line, then exactly `size` raw bytes with no newline after them.
+            writer.write(encode({"t": "voice_data", "bytes": size}) + bytes(size))
+            left -= size
+        await self.send(writer, {"t": "voice_end"})
+
+    async def test_voice_goes_to_claude(self):
+        reader, writer, _ = await self.paired_connection()
+        self.voice.text = "press next"
+        await self.talk(writer, 1.0)
+        self.assertEqual(await self.recv(reader), {"t": "voice_status", "state": "transcribing"})
+        self.assertEqual(await self.recv(reader), {"t": "voice_text", "text": "press next"})
+        self.assertEqual(await self.recv(reader), {"t": "chat_status", "state": "thinking"})
+        self.assertEqual((await self.recv(reader))["text"], "Next: done")   # Claude pressed it
+        self.assertEqual((await self.recv(reader))["t"], "chat_reply")
+        size, rate, hint = self.voice.heard[0]
+        self.assertEqual((size, rate), (16360 * 2, 16360))
+        self.assertIn("Spotify", hint)   # button labels help Whisper spell them right
+        # Spoken questions join the chat history just like typed ones.
+        self.assertEqual(self.chat.seen[0][-1]["content"], "press next")
+
+    async def test_holding_a_starts_loading_the_model(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "voice_start", "rate": 16360})
+        await self.send(writer, {"t": "ping"})
+        await self.recv(reader)              # pong: voice_start has been handled
+        await self.relay.voice_loader        # wait for the background load to finish
+        self.assertEqual(self.voice.loads, 1)
+
+    async def test_idle_model_is_checked_for_unloading(self):
+        watcher = asyncio.create_task(self.relay.watch_voice(every=0.01, idle=60))
+        await asyncio.sleep(0.05)
+        watcher.cancel()
+        self.assertIn(60, self.voice.idle_checks)
+
+    async def test_too_short_is_refused(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.talk(writer, 0.1)
+        self.assertEqual((await self.recv(reader))["t"], "voice_error")
+        self.assertEqual(self.voice.heard, [])
+
+    async def test_nothing_heard(self):
+        reader, writer, _ = await self.paired_connection()
+        self.voice.text = ""
+        await self.talk(writer, 1.0)
+        await self.recv(reader)   # transcribing
+        self.assertIn("Didn't catch that", (await self.recv(reader))["text"])
+        self.assertEqual(self.chat.seen, [])
+
+    async def test_voice_error_is_passed_on(self):
+        reader, writer, _ = await self.paired_connection()
+        self.voice.text = "fail"
+        await self.talk(writer, 1.0)
+        await self.recv(reader)   # transcribing
+        self.assertEqual(await self.recv(reader), {"t": "voice_error", "text": "pretend voice failure"})
+
+    async def test_cancel_throws_the_audio_away(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "voice_start", "rate": 16360})
+        writer.write(encode({"t": "voice_data", "bytes": 4000}) + bytes(4000))
+        await self.send(writer, {"t": "voice_cancel"})
+        await self.send(writer, {"t": "voice_end"})   # nothing left to send
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.voice.heard, [])
+
+    async def test_recording_is_capped(self):
+        reader, writer, _ = await self.paired_connection()
+        with mock.patch.object(server, "MAX_SECONDS", 1):
+            await self.talk(writer, 2.0, rate=8000, chunk=16000)
+            await self.recv(reader)   # transcribing
+            await self.recv(reader)   # voice_text
+        self.assertEqual(self.voice.heard[0][0], 8000 * 2)   # only the first second
+
+    async def test_voice_off_says_so(self):
+        self.relay.voice = None
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "voice_start", "rate": 16360})
+        self.assertIn("Voice is off", (await self.recv(reader))["text"])
+
+    async def test_audio_before_pairing_is_skipped_cleanly(self):
+        reader, writer = await self.connect()
+        await self.send(writer, {"t": "voice_start", "rate": 16360})
+        # Bytes that look like a message must still be read as audio, not as a line.
+        fake = b'{"t":"ping"}\n'
+        writer.write(encode({"t": "voice_data", "bytes": len(fake)}) + fake)
+        await self.send(writer, {"t": "voice_end"})
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})   # only one pong
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.voice.heard, [])
+
+    async def test_bad_audio_length_drops_the_connection(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "voice_data", "bytes": 10_000_000})
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")   # closed
 
     def write_config(self, buttons):
         """Replace config.json with one page holding these buttons."""

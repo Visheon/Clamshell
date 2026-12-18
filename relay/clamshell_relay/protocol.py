@@ -2,6 +2,8 @@
 
 Every message is one JSON object on one line, ending in "\n".
 Every object has a "t" field that says what kind of message it is.
+One exception: a {"t": "voice_data", "bytes": N} line is followed by N bytes of
+raw audio (16-bit mono samples) before the next line starts.
 """
 
 import json
@@ -11,6 +13,7 @@ DISCOVERY_PORT = 47801  # the 3DS broadcasts "where are you?" here
 DISCOVERY_REQUEST = b"CLAMSHELL_DISCOVER 1"
 
 MAX_LINE = 64 * 1024    # longest line we accept, so a bad client can't eat RAM
+MAX_AUDIO_CHUNK = 16 * 1024  # most raw audio bytes allowed after one voice_data line
 
 
 def encode(msg: dict) -> bytes:

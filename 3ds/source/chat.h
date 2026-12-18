@@ -10,7 +10,8 @@ void chat_init(void);
 // Show the question, send it to the relay, and wait for the answer.
 void chat_send(const char *text);
 
-// Called by net.c for chat_status / chat_reply / chat_error / chat_action from the relay.
+// Called by net.c for the chat_* and voice_* messages from the relay
+// (voice_status, voice_text and voice_error come before Claude's answer).
 void chat_handle(const char *type, json_t *msg);
 
 // Call every frame with whether we are connected. If the link drops while
@@ -20,5 +21,6 @@ void chat_update(bool connected);
 bool chat_busy(void);          // true while waiting for Claude
 void chat_clear(void);         // wipe the transcript and start a new chat
 void chat_scroll(int lines);   // negative = up, positive = down
+void chat_problem(const char *text);  // add a red "Problem" message, e.g. the mic failed
 
-void chat_draw(const Theme *theme);  // draws the transcript on the top screen
+void chat_draw(const Theme *theme);  // draws the transcript on the top screen
