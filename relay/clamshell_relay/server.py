@@ -1,4 +1,9 @@
-"""TCP server: one task per connected 3DS, reading lines and answering them."""
+"""TCP server: one task per connected 3DS, reading lines and answering them.
+
+Most messages are one line of JSON. Voice is the exception: a "voice_data" line
+says how many bytes of raw audio follow it, and those bytes come straight after
+the line, with no newline. See read_audio().
+"""
 
 import asyncio
 import logging
@@ -7,7 +12,8 @@ from . import VERSION
 from .actions import ActionError
 from .claude import ClaudeError, build_tool
 from .pairing import PairingError
-from .protocol import MAX_LINE, TCP_PORT, decode, encode
+from .protocol import MAX_AUDIO_CHUNK, MAX_LINE, TCP_PORT, decode, encode
+from .voice import IDLE_UNLOAD, MAX_SECONDS, MIN_SECONDS, VoiceError, hint_from_labels
 
 log = logging.getLogger("server")
 
@@ -19,6 +25,10 @@ CONFIG_CHECK_EVERY = 2.0 # seconds between looks at config.json for changes
 MAX_CLAUDE_PRESSES = 6   # most buttons Claude may press in one go
 CONFIRM_SECONDS = 20     # the 3DS confirm card cancels itself after this long
 CONFIRM_GRACE = 5        # extra wait for the 3DS's answer to arrive before we give up
+AUDIO_WAIT = 5.0         # seconds to wait for the bytes after a voice_data line
+VOICE_CHECK_EVERY = 30.0 # seconds between checks for an idle speech model to unload
+
+NO_CHAT = "Chat is off: no API key on the PC. Run: py -m clamshell_relay --set-key"
 
 
 class Client:
@@ -32,6 +42,8 @@ class Client:
         self.chat_task = None    # the Claude request in progress, if any
         self.timeout = IDLE_TIMEOUT
         self.confirm = None      # (id, Future) while a confirm card is up on the 3DS
+        self.recording = None    # bytearray of audio while A is held, else None
+        self.rate = 0            # samples per second of that recording
         self.send_lock = asyncio.Lock()
 
     async def send(self, msg: dict):
@@ -43,13 +55,16 @@ class Client:
 
 
 class RelayServer:
-    def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None):
+    def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None,
+                 voice=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
         self.config = config     # a ConfigFile (config.py), or None for no deck
         self.actions = actions   # an Actions (actions.py) that runs the buttons
         self.action_log = action_log  # an ActionLog (actionlog.py), or None for no log
+        self.voice = voice       # a Transcriber (voice.py), or None when voice is off
+        self.voice_loader = None # the task loading the speech model, while it runs
         self.confirm_count = 0   # numbers the confirm cards: c1, c2, ...
         self.clients = set()
         self.histories = {}      # device id -> chat history, so a chat survives a reconnect
@@ -76,9 +91,16 @@ class RelayServer:
                 except ValueError as e:
                     log.warning("%s sent a bad message: %s", client.addr, e)
                     continue
-                await self.handle_message(client, msg)
+                if msg["t"] == "voice_data":
+                    # The audio bytes follow the line: read them now, whatever
+                    # else happens, or they'd be mistaken for the next message.
+                    self.add_audio(client, await self.read_audio(reader, msg))
+                else:
+                    await self.handle_message(client, msg)
         except asyncio.TimeoutError:
             log.info("%s went quiet for %.0f s, dropping it", client.addr, client.timeout)
+        except asyncio.IncompleteReadError:
+            log.info("%s left in the middle of sending audio", client.addr)
         except (ConnectionError, asyncio.LimitOverrunError, ValueError) as e:
             log.info("%s connection error: %s", client.addr, e)
         finally:
@@ -122,6 +144,13 @@ class RelayServer:
             await self.press(client, msg.get("page"), msg.get("slot"))
         elif kind == "confirm":
             self.answer_confirm(client, msg)
+        elif kind == "voice_start":
+            await self.voice_start(client, msg.get("rate"))
+        elif kind == "voice_end":
+            await self.voice_end(client)
+        elif kind == "voice_cancel":
+            client.recording = None
+            log.info("%s cancelled a recording", client.addr)
         else:
             log.warning("%s sent unknown message type %r", client.addr, kind)
 
@@ -149,9 +178,7 @@ class RelayServer:
         if not isinstance(text, str) or not text.strip():
             return
         if self.chat is None:
-            await client.send({"t": "chat_error", "text":
-                               "Chat is off: no API key on the PC. "
-                               "Run: py -m clamshell_relay --set-key"})
+            await client.send({"t": "chat_error", "text": NO_CHAT})
             return
         if client.chat_task and not client.chat_task.done():
             await client.send({"t": "chat_error", "text": "Still answering your last message."})
@@ -190,6 +217,108 @@ class RelayServer:
             await client.send(msg)
         except (ConnectionError, RuntimeError):
             log.info("%s left before the reply arrived", client.addr)
+
+    # ---- Voice ----
+
+    async def read_audio(self, reader: asyncio.StreamReader, msg: dict) -> bytes:
+        """Read the raw audio that follows a voice_data line: {"t": "voice_data", "bytes": 3272}.
+
+        If the length is missing or silly we can't tell where the audio ends and
+        the next line starts, so the only safe thing is to drop the connection.
+        """
+        size = msg.get("bytes")
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_AUDIO_CHUNK:
+            raise ValueError(f"bad voice_data length {size!r}")
+        return await asyncio.wait_for(reader.readexactly(size), AUDIO_WAIT)
+
+    async def voice_start(self, client: Client, rate):
+        """A was pressed: get ready to collect audio."""
+        if self.voice is None:
+            await client.send({"t": "voice_error", "text":
+                               "Voice is off on the PC. Install it with: "
+                               "py -m pip install -r requirements.txt"})
+            return
+        if client.chat_task and not client.chat_task.done():
+            await client.send({"t": "voice_error", "text": "Still answering your last message."})
+            return
+        if isinstance(rate, bool) or not isinstance(rate, int) or not 8000 <= rate <= 48000:
+            await client.send({"t": "voice_error", "text": "The 3DS sent a strange sample rate."})
+            return
+        client.recording = bytearray()
+        client.rate = rate
+        log.info("%s started talking", client.addr)
+        self.warm_up()
+
+    def warm_up(self):
+        """Start loading the speech model now, while the user is still talking.
+
+        By the time A is released the model is usually ready, so the wait for the
+        text is the same as if it had been loaded all along.
+        """
+        if self.voice_loader is None or self.voice_loader.done():
+            self.voice_loader = asyncio.create_task(self.load_voice())
+
+    async def load_voice(self):
+        try:
+            await asyncio.to_thread(self.voice.load)
+        except VoiceError as e:
+            # hear() tries again and tells the 3DS, so a log line is enough here.
+            log.warning("%s", e)
+
+    async def watch_voice(self, every: float = VOICE_CHECK_EVERY, idle: float = IDLE_UNLOAD):
+        """Runs forever: frees the speech model's memory once voice hasn't been used for a while."""
+        while True:
+            await asyncio.sleep(every)
+            await asyncio.to_thread(self.voice.unload_if_idle, idle)
+
+    def add_audio(self, client: Client, data: bytes):
+        """Keep the audio from one voice_data message, up to MAX_SECONDS in total."""
+        if client.device is None or client.recording is None:
+            return   # not paired, or no recording started: drop it
+        room = MAX_SECONDS * client.rate * 2 - len(client.recording)   # 2 bytes per sample
+        client.recording += data[:max(room, 0)]
+
+    async def voice_end(self, client: Client):
+        """A was released: transcribe in the background, then ask Claude."""
+        audio, client.recording = client.recording, None
+        if audio is None:
+            return   # no recording going (it was cancelled, or voice is off)
+        seconds = len(audio) / 2 / client.rate
+        if seconds < MIN_SECONDS:
+            await client.send({"t": "voice_error", "text": "Too short. Hold A while you talk."})
+            return
+        await client.send({"t": "voice_status", "state": "transcribing"})
+        log.info("%s sent %.1f s of audio", client.addr, seconds)
+        client.chat_task = asyncio.create_task(self.hear(client, bytes(audio), client.rate))
+
+    async def hear(self, client: Client, audio: bytes, rate: int):
+        """Turn the recording into text, show it on the 3DS, then ask Claude like a typed question."""
+        labels = [b.label for page in self.config.deck.pages for b in page.buttons.values()
+                  if b.action["type"] != "page"] if self.config else []
+        try:
+            # Whisper keeps a CPU core busy for a second or two: run it in a worker
+            # thread so pings and other consoles still get answered meanwhile.
+            text = await asyncio.to_thread(self.voice.transcribe, audio, rate, hint_from_labels(labels))
+        except VoiceError as e:
+            await self.send_quietly(client, {"t": "voice_error", "text": str(e)})
+            return
+        except Exception:
+            log.exception("transcription failed")
+            await self.send_quietly(client, {"t": "voice_error", "text": "Couldn't transcribe that on the PC."})
+            return
+        if not text:
+            await self.send_quietly(client, {"t": "voice_error",
+                                             "text": "Didn't catch that. Try again, a bit closer to the mic."})
+            return
+        text = text[:MAX_PROMPT_CHARS]
+        log.info("%s said: %s", client.addr, text)
+        # Show what we heard before Claude answers, so a mishearing is obvious.
+        await self.send_quietly(client, {"t": "voice_text", "text": text})
+        if self.chat is None:
+            await self.send_quietly(client, {"t": "chat_error", "text": NO_CHAT})
+            return
+        await self.send_quietly(client, {"t": "chat_status", "state": "thinking"})
+        await self.ask_claude(client, text)
 
     # ---- Deck buttons ----
 
