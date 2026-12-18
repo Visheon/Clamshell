@@ -6,10 +6,12 @@ The PC side of Clamshell. Needs Python 3.12 or newer.
 - Save your Anthropic API key (optional, needed for chat): `py -m clamshell_relay --set-key`
 - Run: `py -m clamshell_relay` (from this folder), or the VS Code task "relay: run".
   The window shows a 6-digit pairing code; type it on the 3DS the first time it connects.
-- Test without a 3DS: `py tools/fake_3ds.py --code 123456`, then `py tools/fake_3ds.py --ask "Hi"`
-  or `py tools/fake_3ds.py --press main:0` to tap the first deck button.
+- Test without a 3DS: `py tools/fake_3ds.py --code 123456`, then `py tools/fake_3ds.py --ask "Hi"`,
+  `py tools/fake_3ds.py --press main:0` to tap the first deck button, or
+  `py tools/fake_3ds.py --say hello.wav` to send a recording (16-bit mono WAV) as voice.
 - Unit tests: `py -m unittest discover -v tests`, or the task "relay: test".
-- Other options: `--model`, `--forget-key`, `--unpair-all` (see `py -m clamshell_relay --help`).
+- Other options: `--model`, `--whisper-model`, `--no-voice`, `--forget-key`, `--unpair-all`
+  (see `py -m clamshell_relay --help`).
 
 Ports: TCP 47800 (the 3DS connects here), UDP 47801 (discovery).
 Paired 3DS consoles are saved in `%APPDATA%\Clamshell\paired.json` (token hashes only).
@@ -43,3 +45,30 @@ Ask Claude for something a button does ("open Spotify and pause the music") and 
 - The relay checks every button Claude names against this file again before running it.
 - Every tap, every press Claude asks for and every confirm or cancel goes in
   `%APPDATA%\Clamshell\actions.log`, one JSON line each.
+
+## Voice
+
+Hold A on the 3DS and talk; let go to send. The 3DS streams the microphone to the relay,
+which turns it into text with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on
+this PC (nothing is uploaded), shows the text on the 3DS, then asks Claude as if you had typed it.
+
+- The speech model (`base.en`, about 150 MB) downloads into `%APPDATA%\Clamshell\whisper` the
+  first time you hold A, so that first answer takes a while.
+- To save memory, the model only loads when you press A (it's ready by the time you let go) and is
+  freed again after 5 minutes without talking.
+- If it mishears you, try a bigger model: `py -m clamshell_relay --whisper-model small.en`.
+- Your button labels are passed to the model as a hint, so names like "Spotify" come out right.
+- B cancels a recording. Recordings stop by themselves after 15 seconds.
+- `--no-voice` turns voice off (the relay then starts without loading the model).
+- Test voice without a 3DS: make a WAV with Windows' own speech voice in PowerShell, then send it:
+
+  ```
+  Add-Type -AssemblyName System.Speech
+  $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, Sixteen, Mono
+  $s.SetOutputToWaveFile("$PWD\hello.wav", $f); $s.Speak("Open Spotify and pause the music"); $s.Dispose()
+  py tools/fake_3ds.py --say hello.wav
+  ```
+- On the wire: `voice_start {rate}`, then `voice_data {bytes: N}` lines each followed by N raw
+  bytes of 16-bit mono audio, then `voice_end` (or `voice_cancel`). The relay answers
+  `voice_status`, then `voice_text` or `voice_error`, then the usual chat messages.

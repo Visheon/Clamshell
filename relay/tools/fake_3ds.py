@@ -5,6 +5,7 @@ Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --ask "Hi Claude"   ask a question (once paired)
   py tools/fake_3ds.py --ask "open spotify" Claude presses buttons; answer y/n to confirm
   py tools/fake_3ds.py --press media:1     tap slot 1 on the "media" page
+  py tools/fake_3ds.py --say hello.wav     send a recording as if you held A and talked
   py tools/fake_3ds.py                      just say hello and ping
 The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its SD card.
 """
@@ -15,6 +16,7 @@ import json
 import socket
 import sys
 import time
+import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -69,12 +71,34 @@ def answer_confirm(link, msg):
     link.send({"t": "confirm", "id": msg["id"], "ok": answer.strip().lower() == "y"})
 
 
+def say(link, path):
+    """Stream a WAV file the way the 3DS streams the mic: voice_start, chunks, voice_end.
+
+    The file must be 16-bit mono (the README shows how to make one with
+    PowerShell). Its own sample rate is sent along, so any rate works.
+    """
+    with wave.open(str(path), "rb") as w:
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            sys.exit("The WAV file must be 16-bit mono.")
+        rate, data = w.getframerate(), w.readframes(w.getnframes())
+    link.send({"t": "voice_start", "rate": rate})
+    chunk = rate // 10 * 2   # a tenth of a second per message, like the 3DS
+    for start in range(0, len(data), chunk):
+        piece = data[start:start + chunk]
+        link.file.write((json.dumps({"t": "voice_data", "bytes": len(piece)}) + "\n").encode())
+        link.file.write(piece)   # the raw bytes, straight after the line
+    link.file.flush()
+    link.send({"t": "voice_end"})
+    print(f"sent {len(data) / 2 / rate:.1f} s of audio")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", help="skip discovery and connect here")
     parser.add_argument("--code", help="pairing code shown in the relay window")
     parser.add_argument("--ask", help="question to send to Claude")
     parser.add_argument("--press", metavar="PAGE:SLOT", help="tap a deck button, e.g. main:0")
+    parser.add_argument("--say", metavar="WAV", help="send a 16-bit mono WAV file as voice")
     args = parser.parse_args()
 
     if args.host:
@@ -107,13 +131,16 @@ def main():
         link.send({"t": "press", "page": page, "slot": int(slot)})
         while link.recv()["t"] != "action_result":
             pass
-    elif args.ask:
-        link.send({"t": "chat", "text": args.ask})
+    elif args.ask or args.say:
+        if args.say:
+            say(link, args.say)
+        else:
+            link.send({"t": "chat", "text": args.ask})
         while True:
             msg = link.recv()   # chat_status "thinking" comes first, then maybe chat_action lines
             if msg["t"] == "confirm_request":
                 answer_confirm(link, msg)
-            elif msg["t"] in ("chat_reply", "chat_error"):
+            elif msg["t"] in ("chat_reply", "chat_error", "voice_error"):
                 break
     else:
         link.send({"t": "ping"})
