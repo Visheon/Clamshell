@@ -1,6 +1,7 @@
-// main.c: Clamshell, pair with the PC, chat with Claude and press deck buttons.
+// main.c: Clamshell, pair with the PC, talk or type to Claude and press deck buttons.
 #include <3ds.h>       // libctru: system services (graphics setup, input, apt)
 #include <citro2d.h>   // citro2d: 2D drawing on top of the 3DS GPU
+#include <string.h>    // strcmp
 #include "chat.h"
 #include "confirm.h"
 #include "deck.h"
@@ -8,6 +9,7 @@
 #include "net.h"
 #include "theme.h"
 #include "ui.h"
+#include "voice.h"
 
 // Bottom screen buttons.
 static const Rect BTN_MAIN     = { 20, 60, 280, 70 };  // "Enter code" while pairing
@@ -22,9 +24,11 @@ static void on_apt_event(APT_HookType hook, void *param)
 }
 
 // net.c passes every message it doesn't handle itself to this function.
-// Confirm cards first, then deck messages, and the rest to the chat.
+// A voice error also stops the mic. Then confirm cards, deck messages, and the rest to the chat.
 static void on_net_message(const char *type, json_t *msg)
 {
+    if (strcmp(type, "voice_error") == 0)
+        voice_stop(false);   // the PC can't take the recording: stop listening
     if (!confirm_handle(type, msg) && !deck_handle(type, msg))
         chat_handle(type, msg);
 }
@@ -105,6 +109,7 @@ int main(void)
     chat_init();
     deck_init();
     confirm_init();
+    voice_init();   // if the mic fails, pressing A says so in the chat
     aptHookCookie cookie;
     aptHook(&cookie, on_apt_event, NULL);
 
@@ -117,6 +122,7 @@ int main(void)
         hidScanInput();
         u32 down = hidKeysDown();
         u32 repeat = hidKeysDownRepeat();
+        u32 held = hidKeysHeld();
         touchPosition touch;
         hidTouchRead(&touch);
         bool tapped = down & KEY_TOUCH;
@@ -130,11 +136,18 @@ int main(void)
         chat_update(state == NET_CONNECTED);
         deck_update(state == NET_CONNECTED);
         confirm_update(state == NET_CONNECTED);
+        voice_update(state == NET_CONNECTED);
 
         // Input. The keyboard takes over the screens, so this runs before the frame starts.
         if (state == NET_NEED_PAIR) {
             if ((down & KEY_A) || (tapped && ui_hit(BTN_MAIN, touch)))
                 ask_pairing_code();
+        } else if (state == NET_CONNECTED && voice_recording()) {
+            // Listening while A is held: letting go sends it, B throws it away.
+            if (down & KEY_B)
+                voice_stop(false);
+            else if (!(held & KEY_A))
+                voice_stop(true);
         } else if (state == NET_CONNECTED && confirm_active()) {
             // Claude is waiting on the confirm card: A runs, B cancels, and the
             // deck can't be tapped until it is gone.
@@ -149,7 +162,10 @@ int main(void)
             if (repeat & (KEY_DDOWN | KEY_CPAD_DOWN))
                 chat_scroll(1);
         } else if (state == NET_CONNECTED) {
-            if ((down & KEY_Y) && !chat_busy())
+            if ((down & KEY_A) && !chat_busy()) {
+                if (!voice_start())
+                    chat_problem("The microphone didn't start. Press Y to type instead.");
+            } else if ((down & KEY_Y) && !chat_busy())
                 ask_claude();
             else if (tapped && ui_hit(BTN_NEW_CHAT, touch))
                 chat_clear();
@@ -183,7 +199,9 @@ int main(void)
         // Bottom screen: buttons for whatever the top screen shows.
         C2D_TargetClear(bottom, theme.bg);
         C2D_SceneBegin(bottom);
-        if (state == NET_CONNECTED && confirm_active()) {
+        if (state == NET_CONNECTED && voice_recording()) {
+            voice_draw(&theme);
+        } else if (state == NET_CONNECTED && confirm_active()) {
             confirm_draw(&theme);
         } else if (state == NET_CONNECTED) {
             deck_draw(&theme);
@@ -202,6 +220,7 @@ int main(void)
 
     // 3. Clean up in reverse order of setup.
     aptUnhook(&cookie);
+    voice_exit();
     if (net_ok)
         net_exit();
     ui_exit();

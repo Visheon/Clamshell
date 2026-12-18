@@ -27,6 +27,7 @@ static Line lines[MAX_LINES];
 static int  line_count;
 static int  scroll_top;    // index of the first visible line
 static bool waiting;       // a question is out and no answer yet
+static const char *wait_label = "Claude is thinking";   // shown with dots while waiting
 
 // ---- Building the transcript ----
 
@@ -134,6 +135,7 @@ void chat_init(void)
 void chat_send(const char *text)
 {
     add_message(STYLE_YOU, "You", text, STYLE_TEXT);
+    wait_label = "Claude is thinking";
     if (net_send(json_pack("{s:s, s:s}", "t", "chat", "text", text)))
         waiting = true;
     else
@@ -145,6 +147,17 @@ void chat_handle(const char *type, json_t *msg)
     const char *text = json_string_value(json_object_get(msg, "text"));
     if (strcmp(type, "chat_status") == 0) {
         waiting = true;
+        wait_label = "Claude is thinking";
+    } else if (strcmp(type, "voice_status") == 0) {
+        // The PC got the recording and is turning it into text.
+        waiting = true;
+        wait_label = "Transcribing";
+    } else if (strcmp(type, "voice_text") == 0 && text) {
+        // What the PC heard. Shown as your message, so a mishearing is obvious.
+        add_message(STYLE_YOU, "You (said)", text, STYLE_TEXT);
+    } else if (strcmp(type, "voice_error") == 0 && text) {
+        waiting = false;
+        add_message(STYLE_ERROR, "Problem", text, STYLE_ERROR);
     } else if (strcmp(type, "chat_reply") == 0 && text) {
         waiting = false;
         add_message(STYLE_CLAUDE, "Claude", text, STYLE_TEXT);
@@ -180,6 +193,11 @@ void chat_clear(void)
     net_send(json_pack("{s:s}", "t", "chat_reset"));   // the PC forgets the history too
 }
 
+void chat_problem(const char *text)
+{
+    add_message(STYLE_ERROR, "Problem", text, STYLE_ERROR);
+}
+
 void chat_scroll(int delta)
 {
     int max_top = line_count + 1 - VISIBLE;
@@ -196,7 +214,7 @@ void chat_draw(const Theme *theme)
 {
     if (line_count == 0 && !waiting) {
         ui_text("Ask Claude anything.", TOP_W / 2, 100, 0.6f, C2D_AlignCenter, theme->text);
-        ui_text("Press Y to type a question.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
+        ui_text("Hold A and talk, or press Y to type.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
         return;
     }
 
@@ -214,9 +232,11 @@ void chat_draw(const Theme *theme)
                 ui_text(line->text, AREA_X, y, TEXT_SIZE, 0, color);
         } else if (i == line_count && waiting) {
             // Animated dots: 0 to 3 of them, changing every 400 ms.
-            static const char *dots[] = { "Claude is thinking", "Claude is thinking.",
-                                          "Claude is thinking..", "Claude is thinking..." };
-            ui_text(dots[(osGetTime() / 400) % 4], AREA_X, y, TEXT_SIZE, 0, theme->muted);
+            // "%.*s" prints only the first n characters of "...".
+            char label[40];
+            int n = (osGetTime() / 400) % 4;
+            snprintf(label, sizeof label, "%s%.*s", wait_label, n, "...");
+            ui_text(label, AREA_X, y, TEXT_SIZE, 0, theme->muted);
         }
     }
 
@@ -229,4 +249,4 @@ void chat_draw(const Theme *theme)
         C2D_DrawRectSolid(TOP_W - 6, AREA_Y, 0, 3, track_h, theme->border);
         C2D_DrawRectSolid(TOP_W - 6, bar_y, 0, 3, bar_h, theme->muted);
     }
-}
+}
