@@ -3,6 +3,7 @@
 // moves a small state machine along (find PC, connect, say hello, keep alive).
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <jansson.h>
 
 #define APP_VERSION "0.1.0"
@@ -30,6 +31,10 @@ const char *net_pc_ip(void);        // PC address once known, else ""
 // Send one message to the relay. Takes ownership of msg (frees it).
 // Returns false if we're not connected or the send failed.
 bool net_send(json_t *msg);
+
+// Send raw bytes straight after a message (the audio after a voice_data line).
+// Only while connected. Returns false if the link is down or too far behind.
+bool net_send_bytes(const void *data, size_t len);
 
 // Messages the link itself doesn't use (chat_reply and so on) go to this function.
 typedef void (*NetHandler)(const char *type, json_t *msg);
