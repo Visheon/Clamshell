@@ -12,6 +12,8 @@ void chat_send(const char *text);
 
 // Called by net.c for the chat_* and voice_* messages from the relay
 // (voice_status, voice_text and voice_error come before Claude's answer).
+// chat_status may carry a text such as "Searching: ...", and chat_reply a
+// list of "sources" (website names) when Claude used the web.
 void chat_handle(const char *type, json_t *msg);
 
 // Call every frame with whether we are connected. If the link drops while
@@ -27,4 +29,4 @@ void chat_problem(const char *text);  // add a red "Problem" message, e.g. the m
 // anything new arrived, e.g. while another top panel was showing.
 unsigned chat_changes(void);
 
-void chat_draw(const Theme *theme);  // draws the transcript on the top screen
+void chat_draw(const Theme *theme);  // draws the transcript on the top screen
