@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from clamshell_relay.config import STARTER_CONFIG, ConfigError, ConfigFile, parse_deck
+from clamshell_relay.config import (STARTER_CONFIG, ConfigError, ConfigFile, Settings, parse_deck,
+                                    parse_settings)
 
 
 def page(buttons, **extra):
@@ -18,6 +19,17 @@ def button(slot, button_id, **extra):
            "action": {"type": "media", "key": "next"}}
     raw.update(extra)
     return raw
+
+
+class SettingsTests(unittest.TestCase):
+    def test_missing_settings_use_the_defaults(self):
+        # A config.json from before milestone 8 has no settings at all.
+        self.assertEqual(parse_settings({"pages": []}), (Settings("", "metric", True), []))
+
+    def test_bad_settings_fall_back_with_warnings(self):
+        settings, warnings = parse_settings({"location": 5, "units": "kelvin", "web": "yes"})
+        self.assertEqual(settings, Settings())
+        self.assertEqual(len(warnings), 3)
 
 
 class ParseTests(unittest.TestCase):
@@ -110,6 +122,14 @@ class FileTests(unittest.TestCase):
         self.write(None, text="{ broken json")
         self.assertFalse(config.reload_if_changed())
         self.assertEqual(config.deck.find("main", 0).id, "only")  # old deck still there
+
+    def test_settings_are_read_on_reload(self):
+        config = ConfigFile(self.path)
+        self.assertEqual(config.settings, Settings())   # the starter file has the defaults
+        self.write({"location": " Leeds ", "units": "imperial", "web": False,
+                    "pages": [page([button(0, "only")])]})
+        config.reload_if_changed()
+        self.assertEqual(config.settings, Settings("Leeds", "imperial", False))
 
     def test_broken_file_at_start_is_an_error(self):
         self.path.parent.mkdir(parents=True)

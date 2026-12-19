@@ -39,6 +39,14 @@ class Button:
 
 
 @dataclass
+class Settings:
+    """The settings next to "pages" in config.json (milestone 8)."""
+    location: str = ""      # home town for the weather and local web results, e.g. "Leeds"
+    units: str = "metric"   # "metric" (C, km/h) or "imperial" (F, mph)
+    web: bool = True        # may Claude search the web and read pages?
+
+
+@dataclass
 class Page:
     id: str
     name: str
@@ -171,6 +179,27 @@ def parse_deck(data) -> tuple[Deck, list[str]]:
     return Deck(pages), warnings
 
 
+def parse_settings(data: dict) -> tuple[Settings, list[str]]:
+    """Read location, units and web. A bad value falls back to the default with a warning."""
+    settings, warnings = Settings(), []
+    location = data.get("location", "")
+    if isinstance(location, str):
+        settings.location = location.strip()[:80]
+    else:
+        warnings.append("\"location\" must be text like \"Leeds\", ignored")
+    units = data.get("units", "metric")
+    if units in ("metric", "imperial"):
+        settings.units = units
+    else:
+        warnings.append("\"units\" must be \"metric\" or \"imperial\", using metric")
+    web = data.get("web", True)
+    if isinstance(web, bool):
+        settings.web = web
+    else:
+        warnings.append("\"web\" must be true or false, using true")
+    return settings, warnings
+
+
 def default_path() -> Path:
     """%APPDATA%\\Clamshell\\config.json on Windows, next to paired.json."""
     base = os.environ.get("APPDATA") or str(Path.home())
@@ -188,6 +217,7 @@ class ConfigFile:
             log.info("made a starter deck in %s", path)
         self.stamp = None
         self.deck = None
+        self.settings = Settings()
         self.reload()
         if self.deck is None:
             raise ConfigError(f"fix {path} and start the relay again")
@@ -212,9 +242,11 @@ class ConfigFile:
         except (OSError, ValueError, ConfigError) as e:
             log.error("can't use %s: %s", self.path, e)
             return False
-        for warning in warnings:
+        settings, more = parse_settings(data)
+        for warning in warnings + more:
             log.warning("config.json: %s", warning)
         self.deck = deck
+        self.settings = settings
         log.info("deck loaded: %d pages, %d buttons", len(deck.pages),
                  sum(len(p.buttons) for p in deck.pages))
         return True
@@ -228,6 +260,9 @@ class ConfigFile:
 # Written to config.json the first time the relay runs. Edit the file to make it yours.
 STARTER_CONFIG = {
     "version": 1,
+    "location": "",
+    "units": "metric",
+    "web": True,
     "pages": [
         {"id": "main", "name": "Main", "grid": "3x2", "buttons": [
             {"slot": 0, "id": "spotify", "label": "Spotify",
