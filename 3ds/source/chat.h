@@ -23,4 +23,8 @@ void chat_clear(void);         // wipe the transcript and start a new chat
 void chat_scroll(int lines);   // negative = up, positive = down
 void chat_problem(const char *text);  // add a red "Problem" message, e.g. the mic failed
 
-void chat_draw(const Theme *theme);  // draws the transcript on the top screen
+// Goes up by one every time a line is added. Compare two values to tell whether
+// anything new arrived, e.g. while another top panel was showing.
+unsigned chat_changes(void);
+
+void chat_draw(const Theme *theme);  // draws the transcript on the top screen

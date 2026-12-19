@@ -27,6 +27,7 @@ static Line lines[MAX_LINES];
 static int  line_count;
 static int  scroll_top;    // index of the first visible line
 static bool waiting;       // a question is out and no answer yet
+static unsigned changes;   // counts added lines, for chat_changes()
 static const char *wait_label = "Claude is thinking";   // shown with dots while waiting
 
 // ---- Building the transcript ----
@@ -44,6 +45,7 @@ static void push_line(const char *text, int len, LineStyle style)
     lines[line_count].text[len] = '\0';
     lines[line_count].style = style;
     line_count++;
+    changes++;
 }
 
 // Width of the first len bytes of s.
@@ -198,6 +200,11 @@ void chat_problem(const char *text)
     add_message(STYLE_ERROR, "Problem", text, STYLE_ERROR);
 }
 
+unsigned chat_changes(void)
+{
+    return changes;
+}
+
 void chat_scroll(int delta)
 {
     int max_top = line_count + 1 - VISIBLE;
@@ -249,4 +256,4 @@ void chat_draw(const Theme *theme)
         C2D_DrawRectSolid(TOP_W - 6, AREA_Y, 0, 3, track_h, theme->border);
         C2D_DrawRectSolid(TOP_W - 6, bar_y, 0, 3, bar_h, theme->muted);
     }
-}
+}
