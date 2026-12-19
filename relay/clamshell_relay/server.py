@@ -27,6 +27,7 @@ CONFIRM_SECONDS = 20     # the 3DS confirm card cancels itself after this long
 CONFIRM_GRACE = 5        # extra wait for the 3DS's answer to arrive before we give up
 AUDIO_WAIT = 5.0         # seconds to wait for the bytes after a voice_data line
 VOICE_CHECK_EVERY = 30.0 # seconds between checks for an idle speech model to unload
+STATS_EVERY = 1.5        # seconds between PC stats updates while the Status panel is showing
 
 NO_CHAT = "Chat is off: no API key on the PC. Run: py -m clamshell_relay --set-key"
 
@@ -44,6 +45,7 @@ class Client:
         self.confirm = None      # (id, Future) while a confirm card is up on the 3DS
         self.recording = None    # bytearray of audio while A is held, else None
         self.rate = 0            # samples per second of that recording
+        self.wants_stats = False # True while the 3DS shows the Status panel
         self.send_lock = asyncio.Lock()
 
     async def send(self, msg: dict):
@@ -56,7 +58,7 @@ class Client:
 
 class RelayServer:
     def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None,
-                 voice=None):
+                 voice=None, stats=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
@@ -65,6 +67,8 @@ class RelayServer:
         self.action_log = action_log  # an ActionLog (actionlog.py), or None for no log
         self.voice = voice       # a Transcriber (voice.py), or None when voice is off
         self.voice_loader = None # the task loading the speech model, while it runs
+        self.stats = stats       # a Stats (stats.py) that reads CPU, memory and so on, or None
+        self.stats_lock = asyncio.Lock()  # one reading at a time, so network speeds come out right
         self.confirm_count = 0   # numbers the confirm cards: c1, c2, ...
         self.clients = set()
         self.histories = {}      # device id -> chat history, so a chat survives a reconnect
@@ -151,6 +155,8 @@ class RelayServer:
         elif kind == "voice_cancel":
             client.recording = None
             log.info("%s cancelled a recording", client.addr)
+        elif kind == "stats_watch":
+            await self.stats_watch(client, msg.get("on") is True)
         else:
             log.warning("%s sent unknown message type %r", client.addr, kind)
 
@@ -319,6 +325,45 @@ class RelayServer:
             return
         await self.send_quietly(client, {"t": "chat_status", "state": "thinking"})
         await self.ask_claude(client, text)
+
+    # ---- PC stats for the Status panel ----
+
+    async def stats_watch(self, client: Client, on: bool):
+        """The 3DS switched to the Status panel (on) or away from it (off)."""
+        client.wants_stats = on
+        log.info("%s %s PC stats", client.addr, "wants" if on else "no longer wants")
+        if on and self.stats:
+            # Send a reading straight away, so the tiles fill in without waiting for the next tick.
+            msg = await self.read_stats()
+            if msg:
+                await self.send_quietly(client, msg)
+
+    async def read_stats(self):
+        """One reading of the PC's stats, or None if it failed."""
+        async with self.stats_lock:
+            try:
+                # Reading the sensors can take up to half a second: keep it off the event loop.
+                return await asyncio.to_thread(self.stats.sample)
+            except Exception:
+                log.exception("reading the PC's stats failed")
+                return None
+
+    async def watch_stats(self, every: float = STATS_EVERY):
+        """Runs forever: while any 3DS shows the Status panel, send it fresh stats.
+
+        Nobody watching means no readings at all, so the relay costs nothing when
+        the panel isn't up.
+        """
+        while True:
+            await asyncio.sleep(every)
+            watching = [c for c in self.clients if c.device is not None and c.wants_stats]
+            if not watching:
+                continue
+            msg = await self.read_stats()
+            if msg is None:
+                continue
+            for client in watching:
+                await self.send_quietly(client, msg)
 
     # ---- Deck buttons ----
 

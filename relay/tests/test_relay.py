@@ -86,6 +86,19 @@ class FakeVoice:
         return self.text
 
 
+class FakeStats:
+    """Stands in for Stats: no real PC readings, just a counter so tests can tell samples apart."""
+
+    def __init__(self):
+        self.samples = 0
+
+    def sample(self):
+        self.samples += 1
+        return {"t": "stats", "cpu": {"use": 10.0, "temp": None, "name": None}, "gpu": None,
+                "ram": {"used": 4.0, "total": 16.0}, "net": {"up": 0, "down": 0},
+                "disks": [], "uptime": 60, "sensors": False, "n": self.samples}
+
+
 class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -98,8 +111,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.tcp_port = free_port(socket.SOCK_STREAM)
         self.udp_port = free_port(socket.SOCK_DGRAM)
         self.voice = FakeVoice()
+        self.stats = FakeStats()
         self.relay = RelayServer("TEST-PC", self.pairing, self.chat, self.config, self.actions,
-                                 self.log, self.voice)
+                                 self.log, self.voice, self.stats)
         self.server = await self.relay.start("127.0.0.1", self.tcp_port)
         self.discovery = await start_discovery("TEST-PC", self.tcp_port, self.udp_port, "127.0.0.1")
         self.writers = []
@@ -493,6 +507,42 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         reader, writer, _ = await self.paired_connection()
         await self.send(writer, {"t": "voice_data", "bytes": 10_000_000})
         self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")   # closed
+
+    # ---- PC stats ----
+    async def test_stats_come_while_watching_and_stop_after(self):
+        reader, writer, _ = await self.paired_connection()
+        watcher = asyncio.create_task(self.relay.watch_stats(every=0.05))
+        try:
+            await self.send(writer, {"t": "stats_watch", "on": True})
+            first = await self.recv(reader)            # sent straight away
+            self.assertEqual((first["t"], first["n"]), ("stats", 1))
+            second = await self.recv(reader)           # then on every tick
+            self.assertEqual(second["t"], "stats")
+            self.assertGreater(second["n"], first["n"])
+
+            await self.send(writer, {"t": "stats_watch", "on": False})
+            await self.send(writer, {"t": "ping"})
+            while (await self.recv(reader))["t"] != "pong":
+                pass                                   # a reading may have been on its way already
+            await asyncio.sleep(0.2)                   # a few ticks with nobody watching
+            await self.send(writer, {"t": "ping"})
+            self.assertEqual(await self.recv(reader), {"t": "pong"})
+        finally:
+            watcher.cancel()
+
+    async def test_no_readings_when_nobody_watches(self):
+        await self.paired_connection()
+        watcher = asyncio.create_task(self.relay.watch_stats(every=0.01))
+        await asyncio.sleep(0.1)
+        watcher.cancel()
+        self.assertEqual(self.stats.samples, 0)
+
+    async def test_stats_before_pairing_are_ignored(self):
+        reader, writer = await self.connect()
+        await self.send(writer, {"t": "stats_watch", "on": True})
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.stats.samples, 0)
 
     def write_config(self, buttons):
         """Replace config.json with one page holding these buttons."""
