@@ -2,3 +2,4 @@ anthropic>=2,<3
 keyring>=25
 faster-whisper>=1.2,<2
 numpy>=1.24
+psutil>=7
