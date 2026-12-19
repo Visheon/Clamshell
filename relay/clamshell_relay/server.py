@@ -208,6 +208,8 @@ class RelayServer:
             location = await self.weather.search_location(settings.location)
         tools = build_tools(buttons, web=settings.web, weather=self.weather is not None,
                             location=location)
+        log.info("%s asked a question; Claude's tools: %s", client.addr,
+                 ", ".join(tool["name"] for tool in tools) or "none")
 
         async def run_tool(name, tool_input, reply):
             return await self.run_tool(client, name, tool_input, reply, text, settings)
