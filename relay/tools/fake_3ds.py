@@ -6,6 +6,7 @@ Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --ask "open spotify" Claude presses buttons; answer y/n to confirm
   py tools/fake_3ds.py --press media:1     tap slot 1 on the "media" page
   py tools/fake_3ds.py --say hello.wav     send a recording as if you held A and talked
+  py tools/fake_3ds.py --stats 10          show the Status panel's numbers for 10 seconds
   py tools/fake_3ds.py                      just say hello and ping
 The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its SD card.
 """
@@ -92,6 +93,17 @@ def say(link, path):
     print(f"sent {len(data) / 2 / rate:.1f} s of audio")
 
 
+def watch_stats(link, seconds):
+    """Ask for PC stats like the Status panel does, print them, then say we're done."""
+    link.send({"t": "stats_watch", "on": True})
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        msg = link.recv()   # recv() prints the whole message
+        if msg["t"] == "stats":
+            link.send({"t": "ping"})   # the real 3DS pings every 5 s; this keeps the link alive
+    link.send({"t": "stats_watch", "on": False})
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", help="skip discovery and connect here")
@@ -99,6 +111,7 @@ def main():
     parser.add_argument("--ask", help="question to send to Claude")
     parser.add_argument("--press", metavar="PAGE:SLOT", help="tap a deck button, e.g. main:0")
     parser.add_argument("--say", metavar="WAV", help="send a 16-bit mono WAV file as voice")
+    parser.add_argument("--stats", type=float, metavar="SECONDS", help="watch PC stats for a while")
     args = parser.parse_args()
 
     if args.host:
@@ -131,6 +144,8 @@ def main():
         link.send({"t": "press", "page": page, "slot": int(slot)})
         while link.recv()["t"] != "action_result":
             pass
+    elif args.stats:
+        watch_stats(link, args.stats)
     elif args.ask or args.say:
         if args.say:
             say(link, args.say)
