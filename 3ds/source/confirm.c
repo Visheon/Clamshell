@@ -20,6 +20,7 @@ static char items[MAX_ITEMS][ITEM_BYTES];   // labels of the buttons waiting
 static int  item_count;
 static u64  started_at;                     // when the card appeared (ms)
 static u64  lasts_ms;                       // how long until it cancels itself
+static bool from_web;                       // Claude searched the web before asking
 
 // ---- Helpers ----
 
@@ -62,6 +63,7 @@ static void open_card(json_t *msg)
 
     int seconds = json_integer_value(json_object_get(msg, "seconds"));
     lasts_ms = 1000ULL * (seconds > 0 && seconds <= 60 ? seconds : DEFAULT_SECONDS);
+    from_web = json_is_true(json_object_get(msg, "web"));
     started_at = osGetTime();
     active = true;
 }
@@ -126,6 +128,8 @@ void confirm_draw(const Theme *th)
     C2D_DrawRectSolid(0, 0, 0, BOTTOM_W, HEADER_H, th->card);
     C2D_DrawRectSolid(0, HEADER_H, 0, BOTTOM_W, 1, th->accent);
     ui_text("Claude wants to press", 10, 5, 0.5f, 0, th->text);
+    if (from_web)   // a warning: a web page might be behind this
+        ui_text("after a web search", BOTTOM_W - 10, 7, 0.45f, C2D_AlignRight, th->bad);
 
     // One line per button, with a small accent mark in front.
     for (int i = 0; i < item_count; i++) {

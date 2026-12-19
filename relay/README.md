@@ -98,3 +98,36 @@ panel shows, the relay sends a reading every 1.5 seconds; when nothing shows it,
   leaves. The relay answers with `stats` messages: `cpu {use, temp, name}`, `gpu {use, temp, name}`
   or null, `ram {used, total}` in GB, `net {up, down}` in bytes per second, `disks [{name, used, total}]`
   in GB, `uptime` in seconds and `sensors` (whether LibreHardwareMonitor answered).
+## Web search and weather
+
+Ask about anything current ("who won the match last night", "is the Co-op open on Sunday") and
+Claude searches the web; ask "what's the weather" or "weather in Paris this weekend" and it checks
+[Open-Meteo](https://open-meteo.com) (free, no key, no account). Three settings sit next to
+`"pages"` at the top of `config.json`:
+
+```json
+{
+  "location": "Leeds",
+  "units": "metric",
+  "web": true,
+  "pages": [ ... ]
+}
+```
+
+- `location`: your home town, used when you don't name a place, and to make search results local.
+  It stays on the PC; the 3DS never sees it. Add a country or county if the name is common
+  (`"Newport, Wales"`). Leave it empty and Claude asks which place you mean.
+- `units`: `metric` (C, km/h) or `imperial` (F, mph).
+- `web`: `false` turns web search and page reading off. Weather still works.
+- While Claude searches, the 3DS shows what it is looking up ("Searching: leeds united score"),
+  and the websites the answer came from are listed under it.
+- Guardrails: at most 3 searches and 2 page reads per question; search results and pages are
+  treated as information, never as instructions; and if an answer used the web, every button
+  Claude wants to press shows the confirm card first (with "after a web search" on it), even
+  buttons with `"ask_first": false`. The relay still checks every button id.
+- Cost: web search is $10 per 1,000 searches plus the tokens the results use, billed to your
+  Anthropic API key. Reading a page costs only the tokens. Weather is free.
+- If your Anthropic organisation has web search switched off in the Claude Console, the 3DS says
+  so; turn it on there, or set `"web": false`.
+- On the wire: `chat_status` can now be `{state: "working", text: "Searching: ..."}`, `chat_reply`
+  can carry `sources: ["bbc.co.uk"]`, and `confirm_request` carries `web: true` after a web search.

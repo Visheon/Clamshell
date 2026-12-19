@@ -12,7 +12,7 @@ import anthropic
 from pathlib import Path
 
 from . import VERSION
-from . import actionlog, config, stats, voice
+from . import actionlog, config, stats, voice, weather
 from .actions import Actions
 from .apikey import forget_key, load_key, save_key
 from .claude import DEFAULT_MODEL, ClaudeChat
@@ -38,7 +38,7 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
     log_file = actionlog.ActionLog(actionlog.default_path())
     transcriber = voice.Transcriber(whisper_model) if whisper_model else None
     relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions(), log_file, transcriber,
-                        stats.Stats(sensors_url))
+                        stats.Stats(sensors_url), weather.Weather())
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
     watcher = asyncio.create_task(relay.watch_config())
@@ -49,6 +49,11 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
     logging.info("Clamshell relay %s running as %r. Press Ctrl+C to stop.", VERSION, pc_name)
     logging.info("Deck buttons come from %s (save it and the 3DS updates)", config_path)
     logging.info("Every press is logged in %s", log_file.path)
+    if deck.settings.location:
+        logging.info("Home town for weather: %s", deck.settings.location)
+    else:
+        logging.info("No home town yet: add \"location\": \"Your town\" to config.json for weather")
+    logging.info("Web search is %s (\"web\" in config.json)", "on" if deck.settings.web else "off")
     logging.info("Pairing code: %s (type it on the 3DS when it asks)", pairing.code)
     try:
         async with server:

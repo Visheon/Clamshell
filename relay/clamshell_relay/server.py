@@ -10,10 +10,12 @@ import logging
 
 from . import VERSION
 from .actions import ActionError
-from .claude import ClaudeError, build_tool
+from .claude import TOOL_NAME, WEATHER_TOOL_NAME, ClaudeError, build_tools
+from .config import Settings
 from .pairing import PairingError
 from .protocol import MAX_AUDIO_CHUNK, MAX_LINE, TCP_PORT, decode, encode
 from .voice import IDLE_UNLOAD, MAX_SECONDS, MIN_SECONDS, VoiceError, hint_from_labels
+from .weather import WeatherError
 
 log = logging.getLogger("server")
 
@@ -58,7 +60,7 @@ class Client:
 
 class RelayServer:
     def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None,
-                 voice=None, stats=None):
+                 voice=None, stats=None, weather=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
@@ -69,6 +71,7 @@ class RelayServer:
         self.voice_loader = None # the task loading the speech model, while it runs
         self.stats = stats       # a Stats (stats.py) that reads CPU, memory and so on, or None
         self.stats_lock = asyncio.Lock()  # one reading at a time, so network speeds come out right
+        self.weather = weather   # a Weather (weather.py), or None to leave get_weather out
         self.confirm_count = 0   # numbers the confirm cards: c1, c2, ...
         self.clients = set()
         self.histories = {}      # device id -> chat history, so a chat survives a reconnect
@@ -196,15 +199,29 @@ class RelayServer:
 
     async def ask_claude(self, client: Client, text: str):
         question = {"role": "user", "content": text}
-        # The tool is built fresh for every question, so it always matches the
-        # current config.json. No allowed buttons: no tool, just chat.
-        tool = build_tool(self.config.deck.claude_buttons()) if self.config else None
+        # The tools are built fresh for every question, so they always match the
+        # current config.json. No allowed buttons and web off: no tools, just chat.
+        settings = self.config.settings if self.config else Settings()
+        buttons = self.config.deck.claude_buttons() if self.config else []
+        location = None
+        if settings.web and self.weather:
+            location = await self.weather.search_location(settings.location)
+        tools = build_tools(buttons, web=settings.web, weather=self.weather is not None,
+                            location=location)
+        log.info("%s asked a question; Claude's tools: %s", client.addr,
+                 ", ".join(tool["name"] for tool in tools) or "none")
+
+        async def run_tool(name, tool_input, reply):
+            return await self.run_tool(client, name, tool_input, reply, text, settings)
+
+        async def on_status(status):
+            # Shown on the 3DS in place of "Claude is thinking".
+            await self.send_quietly(client, {"t": "chat_status", "state": "working", "text": status})
+
         try:
             # Only add to the history once Claude has answered, so a failed
             # request never leaves a question without an answer in it.
-            answer = await self.chat.reply(
-                client.history + [question], tool,
-                lambda tool_input: self.claude_presses(client, tool_input, text))
+            reply = await self.chat.reply(client.history + [question], tools, run_tool, on_status)
         except ClaudeError as e:
             await self.send_quietly(client, {"t": "chat_error", "text": str(e)})
             return
@@ -212,10 +229,32 @@ class RelayServer:
             log.exception("chat request failed")
             await self.send_quietly(client, {"t": "chat_error", "text": "Something went wrong on the PC."})
             return
+        answer = reply.text
         client.history += [question, {"role": "assistant", "content": answer}]
         del client.history[:-MAX_HISTORY]  # forget the oldest messages
-        log.info("%s asked %d chars, Claude answered %d chars", client.addr, len(text), len(answer))
-        await self.send_quietly(client, {"t": "chat_reply", "text": answer})
+        log.info("%s asked %d chars, Claude answered %d chars%s", client.addr, len(text),
+                 len(answer), " (used the web)" if reply.used_web else "")
+        msg = {"t": "chat_reply", "text": answer}
+        if reply.sources:
+            msg["sources"] = reply.sources   # website names, shown under the answer
+        await self.send_quietly(client, msg)
+
+    async def run_tool(self, client: Client, name: str, tool_input, reply, question: str,
+                       settings: Settings) -> str:
+        """Claude called one of the relay's own tools. Returns the report for Claude."""
+        if name == TOOL_NAME:
+            return await self.claude_presses(client, tool_input, question, web=reply.used_web)
+        if name == WEATHER_TOOL_NAME and self.weather:
+            place = tool_input.get("place", "") if isinstance(tool_input, dict) else ""
+            place = (place if isinstance(place, str) else "").strip() or settings.location
+            if not place:
+                return ("The user hasn't set a home town. Ask which place they mean, and tell "
+                        "them they can add \"location\" to config.json on the PC.")
+            try:
+                return await self.weather.report(place, settings.units)
+            except WeatherError as e:
+                return f"No weather: {e}"
+        return f"There is no tool called {name}."
 
     async def send_quietly(self, client: Client, msg: dict):
         """Send, but don't crash the chat task if the 3DS has been shut mid-way"""
@@ -415,9 +454,12 @@ class RelayServer:
 
     # ---- Claude presses buttons ----
 
-    async def claude_presses(self, client: Client, tool_input, question: str) -> str:
+    async def claude_presses(self, client: Client, tool_input, question: str, web: bool = False) -> str:
         """Claude called run_actions. Check every id, confirm if needed, then run.
 
+        web is True when Claude searched or read a page while answering. Then
+        every button waits for A, ask_first or not: a page could have told
+        Claude to press it.
         Returns the report that goes back to Claude as the tool_result.
         """
         ids = tool_input.get("buttons") if isinstance(tool_input, dict) else None
@@ -443,14 +485,15 @@ class RelayServer:
         if not to_run:
             return "\n".join(report)
         self.note("claude_asked", device=client.device, question=question[:200],
-                  buttons=[b.id for b in to_run])
+                  buttons=[b.id for b in to_run], web=web)
 
-        # Buttons marked ask_first wait for A on the 3DS. One card covers them all.
-        needs_ok = [b for b in to_run if b.ask_first]
-        answer = await self.ask_to_confirm(client, needs_ok) if needs_ok else "yes"
+        # Buttons marked ask_first wait for A on the 3DS, and after a web search
+        # all of them do. One card covers them all.
+        needs_ok = [b for b in to_run if b.ask_first or web]
+        answer = await self.ask_to_confirm(client, needs_ok, web) if needs_ok else "yes"
 
         for button in to_run:
-            if button.ask_first and answer != "yes":
+            if button in needs_ok and answer != "yes":
                 why = "the user said no" if answer == "no" else "no answer on the 3DS in time"
                 report.append(f"{button.id}: not pressed, {why}")
                 await self.show_press(client, False, f"{button.label}: cancelled")
@@ -460,8 +503,11 @@ class RelayServer:
             await self.show_press(client, ok, f"{button.label}: {text}")
         return "\n".join(report)
 
-    async def ask_to_confirm(self, client: Client, buttons) -> str:
-        """Show a confirm card on the 3DS and wait. Returns "yes", "no" or "timeout"."""
+    async def ask_to_confirm(self, client: Client, buttons, web: bool = False) -> str:
+        """Show a confirm card on the 3DS and wait. Returns "yes", "no" or "timeout".
+
+        web adds a line to the card saying the answer came after a web search.
+        """
         self.confirm_count += 1
         confirm_id = f"c{self.confirm_count}"
         # A Future is an empty box we can wait on. answer_confirm() fills it
@@ -469,8 +515,11 @@ class RelayServer:
         answer = asyncio.get_running_loop().create_future()
         client.confirm = (confirm_id, answer)
         try:
-            await client.send({"t": "confirm_request", "id": confirm_id,
-                               "items": [b.label for b in buttons], "seconds": CONFIRM_SECONDS})
+            request = {"t": "confirm_request", "id": confirm_id,
+                       "items": [b.label for b in buttons], "seconds": CONFIRM_SECONDS}
+            if web:
+                request["web"] = True
+            await client.send(request)
             result = await asyncio.wait_for(answer, CONFIRM_SECONDS + CONFIRM_GRACE)
         except asyncio.TimeoutError:
             # The 3DS should have said "timeout" itself; close its card in case it's stuck.

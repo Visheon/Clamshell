@@ -4,6 +4,7 @@ Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --code 123456       pair, using the code in the relay window
   py tools/fake_3ds.py --ask "Hi Claude"   ask a question (once paired)
   py tools/fake_3ds.py --ask "open spotify" Claude presses buttons; answer y/n to confirm
+  py tools/fake_3ds.py --ask "weather in Paris"  Claude checks the weather (or searches the web)
   py tools/fake_3ds.py --press media:1     tap slot 1 on the "media" page
   py tools/fake_3ds.py --say hello.wav     send a recording as if you held A and talked
   py tools/fake_3ds.py --stats 10          show the Status panel's numbers for 10 seconds
@@ -68,7 +69,8 @@ class Link:
 def answer_confirm(link, msg):
     """The relay wants a yes or no before Claude's ask-first buttons run, like A / B on the 3DS."""
     link.send({"t": "typing"})   # we stop pinging while input() waits, so ask for more time
-    answer = input(f"Claude wants to press: {', '.join(msg['items'])}. Run them? [y/N] ")
+    after_web = " (after a web search)" if msg.get("web") else ""
+    answer = input(f"Claude wants to press{after_web}: {', '.join(msg['items'])}. Run them? [y/N] ")
     link.send({"t": "confirm", "id": msg["id"], "ok": answer.strip().lower() == "y"})
 
 

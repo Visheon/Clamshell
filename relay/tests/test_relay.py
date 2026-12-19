@@ -15,13 +15,14 @@ from unittest import mock
 from clamshell_relay import server
 from clamshell_relay.actionlog import ActionLog
 from clamshell_relay.actions import ActionError
-from clamshell_relay.claude import ClaudeError
+from clamshell_relay.claude import ClaudeError, Reply
 from clamshell_relay.config import ConfigFile
 from clamshell_relay.discovery import start_discovery
 from clamshell_relay.pairing import Pairing
 from clamshell_relay.protocol import DISCOVERY_REQUEST, decode, encode
 from clamshell_relay.server import RelayServer
 from clamshell_relay.voice import VoiceError
+from clamshell_relay.weather import WeatherError
 
 
 def free_port(kind):
@@ -35,19 +36,36 @@ class FakeChat:
 
     def __init__(self):
         self.seen = []   # every message list we were asked to answer
-        self.tools = []  # the run_actions tool we were given each time (None = no tool)
+        self.tools = []  # the list of tools we were given each time
 
-    async def reply(self, messages, tool=None, run_tool=None):
+    def tool(self, name, ask=0):
+        """The tool called name that we were given for question number ask, or None."""
+        return next((t for t in self.tools[ask] if t["name"] == name), None)
+
+    async def reply(self, messages, tools=None, run_tool=None, on_status=None):
         self.seen.append(messages)
-        self.tools.append(tool)
+        self.tools.append(tools or [])
         question = messages[-1]["content"]
+        reply = Reply()
         if question == "fail":
             raise ClaudeError("pretend failure")
+        if question.startswith("web "):
+            # Pretend Claude searched the web first, then carry on with the rest.
+            reply.used_web = True
+            reply.sources = ["example.com"]
+            await on_status("Searching: something")
+            question = question[4:]
         if question.startswith("press "):
             # Pretend Claude called run_actions with the ids after "press".
-            report = await run_tool({"buttons": question.split()[1:]})
-            return "did:\n" + report
-        return "echo: " + question
+            report = await run_tool("run_actions", {"buttons": question.split()[1:]}, reply)
+            reply.text = "did:\n" + report
+        elif question.startswith("weather"):
+            # "weather Paris" asks for Paris; plain "weather" leaves the place empty.
+            report = await run_tool("get_weather", {"place": question[8:]}, reply)
+            reply.text = "weather:\n" + report
+        else:
+            reply.text = "echo: " + question
+        return reply
 
 
 class FakeActions:
@@ -86,6 +104,22 @@ class FakeVoice:
         return self.text
 
 
+class FakeWeather:
+    """Stands in for Weather: no network, it reports the place and units it was asked for."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def report(self, place, units="metric"):
+        self.asked.append((place, units))
+        if place == "Atlantis":
+            raise WeatherError("No place called 'Atlantis' was found.")
+        return f"{place}: 20 {units}"
+
+    async def search_location(self, home):
+        return {"type": "approximate", "city": home} if home else None
+
+
 class FakeStats:
     """Stands in for Stats: no real PC readings, just a counter so tests can tell samples apart."""
 
@@ -112,8 +146,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.udp_port = free_port(socket.SOCK_DGRAM)
         self.voice = FakeVoice()
         self.stats = FakeStats()
+        self.weather = FakeWeather()
         self.relay = RelayServer("TEST-PC", self.pairing, self.chat, self.config, self.actions,
-                                 self.log, self.voice, self.stats)
+                                 self.log, self.voice, self.stats, self.weather)
         self.server = await self.relay.start("127.0.0.1", self.tcp_port)
         self.discovery = await start_discovery("TEST-PC", self.tcp_port, self.udp_port, "127.0.0.1")
         self.writers = []
@@ -315,7 +350,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         reader, writer, _ = await self.paired_connection()
         await self.ask(writer, reader, "hi")
         await self.recv(reader)
-        ids = self.chat.tools[0]["input_schema"]["properties"]["buttons"]["items"]["enum"]
+        ids = self.chat.tool("run_actions")["input_schema"]["properties"]["buttons"]["items"]["enum"]
         # Not "snip" (no claude_allowed) and not "to-media" (only a page switch).
         self.assertEqual(ids, ["spotify", "discord", "discord-mute", "youtube",
                                "prev", "play-pause", "next", "vol-down", "mute", "vol-up"])
@@ -327,7 +362,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         reader, writer, _ = await self.paired_connection()
         await self.ask(writer, reader, "hi")
         await self.recv(reader)
-        self.assertIsNone(self.chat.tools[0])
+        self.assertIsNone(self.chat.tool("run_actions"))
 
     async def test_claude_presses_without_confirm(self):
         reader, writer, _ = await self.paired_connection()
@@ -544,9 +579,95 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.recv(reader), {"t": "pong"})
         self.assertEqual(self.stats.samples, 0)
 
-    def write_config(self, buttons):
-        """Replace config.json with one page holding these buttons."""
-        data = {"pages": [{"id": "main", "name": "Main", "grid": "3x2", "buttons": buttons}]}
+    # ---- Web search and weather (milestone 8) ----
+    async def test_web_tools_and_home_town_are_offered(self):
+        self.write_config([], location="Leeds")
+        self.config.reload()
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "hi")
+        await self.recv(reader)
+        self.assertEqual(self.chat.tool("web_search")["user_location"],
+                         {"type": "approximate", "city": "Leeds"})
+        self.assertIsNotNone(self.chat.tool("web_fetch"))
+        self.assertIsNotNone(self.chat.tool("get_weather"))
+        self.assertIsNone(self.chat.tool("run_actions"))   # this deck has no buttons
+
+    async def test_web_off_leaves_the_web_tools_out(self):
+        self.write_config([], web=False)
+        self.config.reload()
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "hi")
+        await self.recv(reader)
+        self.assertIsNone(self.chat.tool("web_search"))
+        self.assertIsNotNone(self.chat.tool("get_weather"))   # Open-Meteo still works
+
+    async def test_search_status_and_sources_reach_the_3ds(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "web hi")
+        self.assertEqual(await self.recv(reader), {"t": "chat_status", "state": "working",
+                                                   "text": "Searching: something"})
+        self.assertEqual(await self.recv(reader), {"t": "chat_reply", "text": "echo: hi",
+                                                   "sources": ["example.com"]})
+
+    async def test_a_web_answer_confirms_every_press(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "web press play-pause")
+        await self.recv(reader)   # the "Searching" status
+        card = await self.recv(reader)
+        # Play / Pause never asks first, but this answer used the web.
+        self.assertEqual(card["t"], "confirm_request")
+        self.assertEqual(card["items"], ["Play / Pause"])
+        self.assertTrue(card["web"])
+        self.assertEqual(self.actions.ran, [])
+        await self.send(writer, {"t": "confirm", "id": card["id"], "ok": True})
+        self.assertEqual((await self.recv(reader))["text"], "Play / Pause: done")
+        self.assertEqual(len(self.actions.ran), 1)
+
+    async def test_b_after_a_web_answer_runs_nothing(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "web press play-pause next")
+        await self.recv(reader)
+        card = await self.recv(reader)
+        await self.send(writer, {"t": "confirm", "id": card["id"], "ok": False})
+        self.assertEqual((await self.recv(reader))["text"], "Play / Pause: cancelled")
+        self.assertEqual((await self.recv(reader))["text"], "Next: cancelled")
+        self.assertEqual(self.actions.ran, [])
+
+    async def test_no_web_card_without_the_web(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "press spotify")
+        self.assertNotIn("web", await self.recv(reader))   # the usual ask-first card
+
+    async def test_weather_uses_the_home_town_and_units(self):
+        self.write_config([], location="Leeds", units="imperial")
+        self.config.reload()
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "weather")
+        self.assertEqual((await self.recv(reader))["text"], "weather:\nLeeds: 20 imperial")
+        self.assertEqual(self.weather.asked, [("Leeds", "imperial")])
+
+    async def test_weather_for_a_named_place(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "weather Paris, Texas")
+        self.assertEqual((await self.recv(reader))["text"], "weather:\nParis, Texas: 20 metric")
+
+    async def test_weather_without_a_home_town(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "weather")
+        self.assertIn("hasn't set a home town", (await self.recv(reader))["text"])
+        self.assertEqual(self.weather.asked, [])
+
+    async def test_weather_problems_go_back_to_claude(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.ask(writer, reader, "weather Atlantis")
+        self.assertEqual((await self.recv(reader))["text"],
+                         "weather:\nNo weather: No place called 'Atlantis' was found.")
+
+    def write_config(self, buttons, **settings):
+        """Replace config.json with one page holding these buttons, plus any settings
+        such as location="Leeds"."""
+        data = {"pages": [{"id": "main", "name": "Main", "grid": "3x2", "buttons": buttons}],
+                **settings}
         self.config_path.write_text(json.dumps(data), "utf-8")
         later = self.config_path.stat().st_mtime_ns + 2_000_000_000  # a clearly newer time
         os.utime(self.config_path, ns=(later, later))

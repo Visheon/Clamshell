@@ -16,7 +16,7 @@
 #define LINE_BYTES 160
 
 // How each line is drawn.
-typedef enum { STYLE_TEXT, STYLE_YOU, STYLE_CLAUDE, STYLE_ERROR, STYLE_ACTION } LineStyle;
+typedef enum { STYLE_TEXT, STYLE_YOU, STYLE_CLAUDE, STYLE_ERROR, STYLE_ACTION, STYLE_SOURCE } LineStyle;
 
 typedef struct {
     char text[LINE_BYTES];
@@ -29,6 +29,7 @@ static int  scroll_top;    // index of the first visible line
 static bool waiting;       // a question is out and no answer yet
 static unsigned changes;   // counts added lines, for chat_changes()
 static const char *wait_label = "Claude is thinking";   // shown with dots while waiting
+static char status_text[96];   // the relay's own wait label, e.g. "Searching: leeds score"
 
 // ---- Building the transcript ----
 
@@ -125,6 +126,26 @@ static void add_message(LineStyle label_style, const char *label, const char *te
     scroll_to_bottom();
 }
 
+// Under a web answer: "Sources: bbc.co.uk, skysports.com" in a quiet colour.
+static void add_sources(json_t *list)
+{
+    char line[LINE_BYTES] = "Sources: ";
+    size_t i;
+    json_t *item;
+    json_array_foreach(list, i, item) {
+        const char *name = json_string_value(item);
+        if (!name)
+            continue;
+        if (i > 0)
+            strncat(line, ", ", sizeof line - strlen(line) - 1);
+        strncat(line, name, sizeof line - strlen(line) - 1);
+    }
+    if (json_array_size(list) > 0) {
+        add_wrapped(line, STYLE_SOURCE);
+        scroll_to_bottom();
+    }
+}
+
 // ---- Public functions ----
 
 void chat_init(void)
@@ -149,7 +170,14 @@ void chat_handle(const char *type, json_t *msg)
     const char *text = json_string_value(json_object_get(msg, "text"));
     if (strcmp(type, "chat_status") == 0) {
         waiting = true;
-        wait_label = "Claude is thinking";
+        if (text) {
+            // The relay says what Claude is doing, e.g. "Searching: ..." or
+            // "Checking the weather". Copied, because msg is freed after this.
+            snprintf(status_text, sizeof status_text, "%s", text);
+            wait_label = status_text;
+        } else {
+            wait_label = "Claude is thinking";
+        }
     } else if (strcmp(type, "voice_status") == 0) {
         // The PC got the recording and is turning it into text.
         waiting = true;
@@ -163,6 +191,7 @@ void chat_handle(const char *type, json_t *msg)
     } else if (strcmp(type, "chat_reply") == 0 && text) {
         waiting = false;
         add_message(STYLE_CLAUDE, "Claude", text, STYLE_TEXT);
+        add_sources(json_object_get(msg, "sources"));   // only after a web search
     } else if (strcmp(type, "chat_action") == 0 && text) {
         // One of Claude's button presses: "> Spotify: opened", or "x ..." if it didn't run.
         bool ok = json_is_true(json_object_get(msg, "ok"));
@@ -234,13 +263,14 @@ void chat_draw(const Theme *theme)
                       : line->style == STYLE_CLAUDE ? theme->good
                       : line->style == STYLE_ACTION ? theme->good
                       : line->style == STYLE_ERROR  ? theme->bad
+                      : line->style == STYLE_SOURCE ? theme->muted
                       : theme->text;
             if (line->text[0])
                 ui_text(line->text, AREA_X, y, TEXT_SIZE, 0, color);
         } else if (i == line_count && waiting) {
             // Animated dots: 0 to 3 of them, changing every 400 ms.
             // "%.*s" prints only the first n characters of "...".
-            char label[40];
+            char label[104];
             int n = (osGetTime() / 400) % 4;
             snprintf(label, sizeof label, "%s%.*s", wait_label, n, "...");
             ui_text(label, AREA_X, y, TEXT_SIZE, 0, theme->muted);
@@ -256,4 +286,4 @@ void chat_draw(const Theme *theme)
         C2D_DrawRectSolid(TOP_W - 6, AREA_Y, 0, 3, track_h, theme->border);
         C2D_DrawRectSolid(TOP_W - 6, bar_y, 0, 3, bar_h, theme->muted);
     }
-}
+}
