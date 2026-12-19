@@ -8,9 +8,11 @@ The PC side of Clamshell. Needs Python 3.12 or newer.
   The window shows a 6-digit pairing code; type it on the 3DS the first time it connects.
 - Test without a 3DS: `py tools/fake_3ds.py --code 123456`, then `py tools/fake_3ds.py --ask "Hi"`,
   `py tools/fake_3ds.py --press main:0` to tap the first deck button, or
-  `py tools/fake_3ds.py --say hello.wav` to send a recording (16-bit mono WAV) as voice.
+  `py tools/fake_3ds.py --say hello.wav` to send a recording (16-bit mono WAV) as voice, or
+  `py tools/fake_3ds.py --stats 10` to print the Status panel's numbers for 10 seconds.
 - Unit tests: `py -m unittest discover -v tests`, or the task "relay: test".
-- Other options: `--model`, `--whisper-model`, `--no-voice`, `--forget-key`, `--unpair-all`
+- Other options: `--model`, `--whisper-model`, `--no-voice`, `--sensors-url`, `--no-sensors`,
+  `--forget-key`, `--unpair-all`
   (see `py -m clamshell_relay --help`).
 
 Ports: TCP 47800 (the 3DS connects here), UDP 47801 (discovery).
@@ -72,3 +74,27 @@ this PC (nothing is uploaded), shows the text on the 3DS, then asks Claude as if
 - On the wire: `voice_start {rate}`, then `voice_data {bytes: N}` lines each followed by N raw
   bytes of 16-bit mono audio, then `voice_end` (or `voice_cancel`). The relay answers
   `voice_status`, then `voice_text` or `voice_error`, then the usual chat messages.
+
+## Status panel
+
+Press L or R on the 3DS to switch the top screen between PC status and Claude. While the status
+panel shows, the relay sends a reading every 1.5 seconds; when nothing shows it, it reads nothing.
+
+- CPU use comes from the same Windows counter as Task Manager (`% Processor Utility`), so the two match.
+- Memory, network (all adapters added up, in bits per second like Task Manager), disks (the first three
+  fixed drives) and PC uptime come from [psutil](https://github.com/giampaolo/psutil).
+- Temperatures and the GPU come from [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor),
+  because Windows has no simple way to read them:
+  1. Download the latest release, unzip it anywhere and run `LibreHardwareMonitor.exe` as administrator
+     (it needs admin rights to read the CPU's temperature sensor).
+  2. Turn on **Options > Remote Web Server > Run** (port 8085). Check it works at
+     http://localhost:8085/data.json in a browser.
+  3. Optional: **Options > Start Minimized**, **Minimize To Tray** and **Run On Windows Startup**, so it's always there.
+
+  Without it, the CPU tile has no temperature and the GPU tile says so; everything else works.
+  The relay looks for it again every 15 seconds, so you can start it while the relay runs.
+- A different port or PC: `--sensors-url http://localhost:8086/data.json`. `--no-sensors` stops looking.
+- On the wire: the 3DS sends `stats_watch {on: true}` when the panel shows and `{on: false}` when it
+  leaves. The relay answers with `stats` messages: `cpu {use, temp, name}`, `gpu {use, temp, name}`
+  or null, `ram {used, total}` in GB, `net {up, down}` in bytes per second, `disks [{name, used, total}]`
+  in GB, `uptime` in seconds and `sensors` (whether LibreHardwareMonitor answered).

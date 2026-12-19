@@ -1,4 +1,5 @@
-// main.c: Clamshell, pair with the PC, talk or type to Claude and press deck buttons.
+// main.c: Clamshell, pair with the PC, talk or type to Claude, press deck buttons
+// and watch the PC's stats. L and R switch the top screen between panels.
 #include <3ds.h>       // libctru: system services (graphics setup, input, apt)
 #include <citro2d.h>   // citro2d: 2D drawing on top of the 3DS GPU
 #include <string.h>    // strcmp
@@ -7,6 +8,7 @@
 #include "deck.h"
 #include "keyboard.h"
 #include "net.h"
+#include "status.h"
 #include "theme.h"
 #include "ui.h"
 #include "voice.h"
@@ -14,6 +16,20 @@
 // Bottom screen buttons.
 static const Rect BTN_MAIN     = { 20, 60, 280, 70 };  // "Enter code" while pairing
 static const Rect BTN_NEW_CHAT = { 242, 3, 72, 20 };   // small chip in the deck's header
+
+// Top screen panels, in L / R order. Media and Wallpaper join them in later milestones.
+typedef enum { PANEL_STATUS, PANEL_CLAUDE, PANEL_COUNT } Panel;
+static const char *PANEL_TITLES[PANEL_COUNT] = { "PC status", "Claude" };
+static const char *PANEL_TABS[PANEL_COUNT]   = { "Status", "Claude" };
+
+static Panel panel = PANEL_STATUS;   // the panel on the top screen now
+static unsigned chat_seen;   // chat_changes() when the Claude panel was last on screen
+
+// L and R: step through the panels, wrapping round at either end.
+static void turn_panel(int step)
+{
+    panel = (Panel)((panel + step + PANEL_COUNT) % PANEL_COUNT);
+}
 
 // Called by the system on events like sleep and wake (registered with aptHook below).
 static void on_apt_event(APT_HookType hook, void *param)
@@ -29,7 +45,7 @@ static void on_net_message(const char *type, json_t *msg)
 {
     if (strcmp(type, "voice_error") == 0)
         voice_stop(false);   // the PC can't take the recording: stop listening
-    if (!confirm_handle(type, msg) && !deck_handle(type, msg))
+    if (!confirm_handle(type, msg) && !deck_handle(type, msg) && !status_handle(type, msg))
         chat_handle(type, msg);
 }
 
@@ -55,8 +71,8 @@ static void ask_pairing_code(void)
         net_send(json_pack("{s:s, s:s}", "t", "pair", "code", code));
 }
 
-// Top screen before we're connected: the status card from milestone 2.
-static void draw_status(const Theme *th, bool net_ok)
+// Top screen before we're connected: the connection card from milestone 2.
+static void draw_connecting(const Theme *th, bool net_ok)
 {
     bool failed = net_ok && net_state() == NET_RETRY_WAIT;
     C2D_DrawRectSolid(40, 70, 0, TOP_W - 80, 100, th->card);
@@ -81,13 +97,31 @@ static void draw_pairing(const Theme *th)
     ui_text(net_status_text(), 60, 164, 0.5f, 0, th->text);
 }
 
-// Header bar above the chat: title on the left, PC name and a dot on the right.
-static void draw_chat_header(const Theme *th)
+// Header bar above every panel: its title on the left, a tab per panel in the
+// middle (the current one lit, L and R either side), PC name and a dot on the right.
+static void draw_header(const Theme *th)
 {
+    const float tab_w = 56, tab_gap = 4;
     C2D_DrawRectSolid(0, 0, 0, TOP_W, 26, th->card);
     C2D_DrawRectSolid(0, 26, 0, TOP_W, 1, th->border);
-    ui_text("Claude", 12, 5, 0.6f, 0, th->text);
-    ui_text(net_pc_name(), TOP_W - 24, 7, 0.5f, C2D_AlignRight, th->muted);
+    ui_text(PANEL_TITLES[panel], 12, 5, 0.6f, 0, th->text);
+
+    float x = TOP_W / 2 - (PANEL_COUNT * tab_w + (PANEL_COUNT - 1) * tab_gap) / 2;
+    ui_text("L", x - 10, 7, 0.45f, C2D_AlignCenter, th->muted);
+    for (int i = 0; i < PANEL_COUNT; i++) {
+        bool current = i == (int)panel;
+        C2D_DrawRectSolid(x, 4, 0, tab_w, 18, current ? th->accent : th->border);
+        ui_text(PANEL_TABS[i], x + tab_w / 2, 6, 0.45f, C2D_AlignCenter, current ? th->bg : th->text);
+        // A dot on the Claude tab when something new arrived while you were on another panel.
+        if (i == PANEL_CLAUDE && !current && chat_changes() != chat_seen)
+            C2D_DrawCircleSolid(x + tab_w - 4, 6, 0, 3, th->accent);
+        x += tab_w + tab_gap;
+    }
+    ui_text("R", x + 6, 7, 0.45f, C2D_AlignCenter, th->muted);
+
+    // Windows PC names are up to 15 characters; skip it if it would run into the tabs.
+    if (ui_text_width(net_pc_name(), 0.4f) < 90)
+        ui_text(net_pc_name(), TOP_W - 22, 8, 0.4f, C2D_AlignRight, th->muted);
     C2D_DrawCircleSolid(TOP_W - 12, 13, 0, 4, th->good);
 }
 
@@ -109,6 +143,7 @@ int main(void)
     chat_init();
     deck_init();
     confirm_init();
+    status_init();
     voice_init();   // if the mic fails, pressing A says so in the chat
     aptHookCookie cookie;
     aptHook(&cookie, on_apt_event, NULL);
@@ -137,6 +172,13 @@ int main(void)
         deck_update(state == NET_CONNECTED);
         confirm_update(state == NET_CONNECTED);
         voice_update(state == NET_CONNECTED);
+        status_update(state == NET_CONNECTED, panel == PANEL_STATUS);
+
+        // Claude's confirm card needs the conversation beside it, so it brings the Claude panel up.
+        if (state == NET_CONNECTED && confirm_active())
+            panel = PANEL_CLAUDE;
+        if (panel == PANEL_CLAUDE)
+            chat_seen = chat_changes();   // on screen, so nothing is unread
 
         // Input. The keyboard takes over the screens, so this runs before the frame starts.
         if (state == NET_NEED_PAIR) {
@@ -162,12 +204,15 @@ int main(void)
             if (repeat & (KEY_DDOWN | KEY_CPAD_DOWN))
                 chat_scroll(1);
         } else if (state == NET_CONNECTED) {
+            // Talking or typing to Claude switches to the Claude panel first, from any panel.
             if ((down & KEY_A) && !chat_busy()) {
+                panel = PANEL_CLAUDE;
                 if (!voice_start())
                     chat_problem("The microphone didn't start. Press Y to type instead.");
-            } else if ((down & KEY_Y) && !chat_busy())
+            } else if ((down & KEY_Y) && !chat_busy()) {
+                panel = PANEL_CLAUDE;
                 ask_claude();
-            else if (tapped && ui_hit(BTN_NEW_CHAT, touch))
+            } else if (tapped && ui_hit(BTN_NEW_CHAT, touch))
                 chat_clear();
             else if (tapped)
                 deck_tap(touch);
@@ -175,25 +220,33 @@ int main(void)
                 deck_turn_page(-1);
             if (down & KEY_DRIGHT)
                 deck_turn_page(1);
-            if (repeat & (KEY_DUP | KEY_CPAD_UP))
+            if (down & KEY_L)
+                turn_panel(-1);
+            if (down & KEY_R)
+                turn_panel(1);
+            if (panel == PANEL_CLAUDE && (repeat & (KEY_DUP | KEY_CPAD_UP)))
                 chat_scroll(-1);
-            if (repeat & (KEY_DDOWN | KEY_CPAD_DOWN))
+            if (panel == PANEL_CLAUDE && (repeat & (KEY_DDOWN | KEY_CPAD_DOWN)))
                 chat_scroll(1);
         }
 
             ui_begin_frame();
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
-        // Top screen: chat when connected, pairing card when the PC asks, else status.
+        // Top screen: the current panel when connected, pairing card when the PC asks,
+        // else the connection card.
         C2D_TargetClear(top, theme.bg);
         C2D_SceneBegin(top);
         if (state == NET_CONNECTED) {
-            draw_chat_header(&theme);
-            chat_draw(&theme);
+            draw_header(&theme);
+            if (panel == PANEL_STATUS)
+                status_draw(&theme);
+            else
+                chat_draw(&theme);
         } else if (state == NET_NEED_PAIR) {
             draw_pairing(&theme);
         } else {
-            draw_status(&theme, net_ok);
+            draw_connecting(&theme, net_ok);
         }
 
         // Bottom screen: buttons for whatever the top screen shows.
