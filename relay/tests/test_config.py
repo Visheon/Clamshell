@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from clamshell_relay.config import (STARTER_CONFIG, ConfigError, ConfigFile, Settings, parse_deck,
-                                    parse_settings)
+                                    parse_settings, problems)
 
 
 def page(buttons, **extra):
@@ -94,6 +94,44 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(warnings), 2)
 
 
+class KeyTests(unittest.TestCase):
+    def test_no_keys_means_y_types(self):
+        # A config.json from before milestone 9 has no "keys".
+        deck, warnings = parse_deck({"pages": [page([button(0, "next")])]})
+        self.assertEqual(deck.keys, {"y": "type"})
+        self.assertEqual(deck.for_3ds()["keys"], [{"key": "y", "do": "type"}])
+        self.assertEqual(warnings, [])
+
+    def test_keys_press_buttons_or_do_built_in_jobs(self):
+        deck, warnings = parse_deck({"keys": {"x": "next", "select": "new_chat", "y": ""},
+                                     "pages": [page([button(0, "next")])]})
+        self.assertEqual(warnings, [])
+        self.assertEqual(deck.find_key("x").id, "next")
+        self.assertIsNone(deck.find_key("select"))   # built in: the 3DS does it
+        self.assertIsNone(deck.find_key("y"))        # no job at all
+        self.assertEqual(deck.for_3ds()["keys"], [{"key": "x", "do": "press", "label": "Next"},
+                                                  {"key": "select", "do": "new_chat"}])
+
+    def test_bad_keys_are_skipped_with_a_warning(self):
+        deck, warnings = parse_deck({"keys": {"a": "next", "x": "gone", "y": 5, "up": ["next"]},
+                                     "pages": [page([button(0, "next")])]})
+        self.assertEqual(deck.keys, {})
+        self.assertEqual(len(warnings), 4)
+        deck, warnings = parse_deck({"keys": ["x"], "pages": [page([])]})
+        self.assertEqual((deck.keys, len(warnings)), ({}, 1))
+
+
+class ProblemsTests(unittest.TestCase):
+    def test_a_good_config_has_none(self):
+        self.assertEqual(problems(STARTER_CONFIG), [])
+
+    def test_every_problem_is_listed(self):
+        found = problems({"units": "kelvin", "keys": {"x": "gone"},
+                          "pages": [page([button(0, "a", action={"type": "launch", "target": ""})])]})
+        self.assertEqual(len(found), 3)
+        self.assertEqual(problems({"pages": []}), ["config.json has no usable pages"])
+
+
 class FileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -130,6 +168,20 @@ class FileTests(unittest.TestCase):
                     "pages": [page([button(0, "only")])]})
         config.reload_if_changed()
         self.assertEqual(config.settings, Settings("Leeds", "imperial", False))
+
+    def test_save_writes_loads_and_keeps_a_backup(self):
+        config = ConfigFile(self.path)
+        data, version = config.read()
+        self.assertEqual(version, config.version())
+        data["pages"][0]["name"] = "Desk"
+        new_version = config.save(data)
+        self.assertNotEqual(new_version, version)
+        self.assertEqual(new_version, config.version())
+        self.assertEqual(config.deck.pages[0].name, "Desk")       # loaded straight away
+        self.assertFalse(config.reload_if_changed())                # and not loaded twice
+        backup = json.loads(self.path.with_suffix(".json.bak").read_text("utf-8"))
+        self.assertEqual(backup["pages"][0]["name"], "Main")      # the old file
+        self.assertFalse(self.path.with_suffix(".json.tmp").exists())
 
     def test_broken_file_at_start_is_an_error(self):
         self.path.parent.mkdir(parents=True)
