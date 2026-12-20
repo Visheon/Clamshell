@@ -38,6 +38,19 @@ typedef struct {
     DeckButton slots[MAX_SLOTS];
 } DeckPage;
 
+// The keys the config app can give a job, with the names the relay and the hint use.
+typedef struct {
+    u32 bit;              // KEY_X and so on, from libctru
+    const char *name;     // in the "keys" list of the deck message
+    const char *hint;     // under the grid
+} JobKey;
+
+static const JobKey JOB_KEYS[] = {
+    { KEY_X, "x", "X" }, { KEY_Y, "y", "Y" }, { KEY_SELECT, "select", "SELECT" },
+    { KEY_DUP, "up", "Up" }, { KEY_DDOWN, "down", "Down" },
+};
+#define JOB_KEY_COUNT (int)(sizeof JOB_KEYS / sizeof JOB_KEYS[0])
+
 static DeckPage pages[MAX_PAGES];
 static int page_count;
 static int current;                // index of the page on screen
@@ -47,6 +60,8 @@ static u64 pressed_at;
 static char toast[128];            // last result, shown under the grid
 static bool toast_ok;
 static u64 toast_at;
+static KeyJob key_jobs[JOB_KEY_COUNT];   // the job of each key in JOB_KEYS
+static char hint[256];             // the key reminder under the grid
 
 // ---- Helpers ----
 
@@ -79,6 +94,55 @@ static Rect slot_rect(const DeckPage *page, int slot)
     int col = slot % page->cols, row = slot / page->cols;
     Rect r = { MARGIN + col * (w + GAP), GRID_TOP + row * (h + GAP), w, h };
     return r;
+}
+
+// Which entry of JOB_KEYS a key is, by its bit or by its name. -1 if it isn't one.
+static int job_key_index(u32 bit, const char *name)
+{
+    for (int i = 0; i < JOB_KEY_COUNT; i++)
+        if (JOB_KEYS[i].bit == bit || (name && strcmp(JOB_KEYS[i].name, name) == 0))
+            return i;
+    return -1;
+}
+
+// Add "X Play / Pause" to the hint, with a gap after the last one.
+static void add_hint(const char *key, const char *what)
+{
+    size_t used = strlen(hint);
+    snprintf(hint + used, sizeof hint - used, "%s%s %s", used ? "   " : "", key, what);
+}
+
+// Read the "keys" list: [{"key":"x","do":"press","label":"Mute"}, {"key":"y","do":"type"}].
+// A relay from before milestone 9 sends no list: then Y types, as it always did.
+static void load_keys(json_t *msg)
+{
+    memset(key_jobs, 0, sizeof key_jobs);   // every key back to KEYJOB_NONE
+    hint[0] = '\0';
+    json_t *list = json_object_get(msg, "keys");
+    if (!json_is_array(list)) {
+        key_jobs[job_key_index(KEY_Y, NULL)] = KEYJOB_TYPE;
+        add_hint("Y", "ask Claude");
+    }
+    size_t i;
+    json_t *k;
+    json_array_foreach(list, i, k) {
+        int index = job_key_index(0, json_string_value(json_object_get(k, "key")));
+        const char *job = json_string_value(json_object_get(k, "do"));
+        if (index < 0 || !job)
+            continue;   // a key or job this version doesn't know
+        const char *label = json_string_value(json_object_get(k, "label"));
+        if (strcmp(job, "press") == 0) {
+            key_jobs[index] = KEYJOB_PRESS;
+            add_hint(JOB_KEYS[index].hint, label ? label : "button");
+        } else if (strcmp(job, "type") == 0) {
+            key_jobs[index] = KEYJOB_TYPE;
+            add_hint(JOB_KEYS[index].hint, "ask");
+        } else if (strcmp(job, "new_chat") == 0) {
+            key_jobs[index] = KEYJOB_NEW_CHAT;
+            add_hint(JOB_KEYS[index].hint, "new chat");
+        }
+    }
+    add_hint("< >", "pages");
 }
 
 // ---- Messages from the relay ----
@@ -121,6 +185,8 @@ static void load_deck(json_t *msg)
         }
     }
 
+    load_keys(msg);
+
     // Stay on the same page if it still exists, else go back to the first one.
     int again = find_page(was_on);
     current = again >= 0 ? again : 0;
@@ -152,6 +218,7 @@ void deck_init(void)
     current = 0;
     pressed = -1;
     toast[0] = '\0';
+    load_keys(NULL);   // Y types until the PC says otherwise
 }
 
 bool deck_handle(const char *type, json_t *msg)
@@ -184,6 +251,23 @@ void deck_turn_page(int delta)
     if (page_count == 0)
         return;
     current = (current + delta + page_count) % page_count;   // wraps round both ways
+}
+
+KeyJob deck_key_job(u32 key)
+{
+    int index = job_key_index(key, NULL);
+    return index < 0 ? KEYJOB_NONE : key_jobs[index];
+}
+
+void deck_press_key(u32 key)
+{
+    int index = job_key_index(key, NULL);
+    if (index < 0 || key_jobs[index] != KEYJOB_PRESS)
+        return;
+    // Like a tap, but the relay looks the button up by key instead of page and slot.
+    json_t *msg = json_pack("{s:s, s:s}", "t", "key", "key", JOB_KEYS[index].name);
+    if (!net_send(msg))
+        show_toast("Not sent: lost the connection to the PC.", false);
 }
 
 void deck_tap(touchPosition touch)
@@ -307,10 +391,14 @@ void deck_draw(const Theme *th)
         draw_label(b->label, r, is_pressed ? th->bg : th->text);
     }
 
-    // Under the grid: the last result for a few seconds, else a reminder of the keys.
-    if (toast[0] && osGetTime() - toast_at < TOAST_TIME)
+    // Under the grid: the last result for a few seconds, else a reminder of the keys,
+    // shrunk if it's too wide for the screen.
+    if (toast[0] && osGetTime() - toast_at < TOAST_TIME) {
         ui_text(toast, BOTTOM_W / 2, FOOTER_Y, 0.45f, C2D_AlignCenter, toast_ok ? th->good : th->bad);
-    else
-        ui_text("Y ask Claude    Left / Right pages    START exit", BOTTOM_W / 2, FOOTER_Y, 0.4f,
-                C2D_AlignCenter, th->muted);
+    } else {
+        float size = 0.4f, w = ui_text_width(hint, size);
+        if (w > BOTTOM_W - 16)
+            size *= (BOTTOM_W - 16) / w;
+        ui_text(hint, BOTTOM_W / 2, FOOTER_Y, size, C2D_AlignCenter, th->muted);
+    }
 }
