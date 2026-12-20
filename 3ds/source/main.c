@@ -1,5 +1,6 @@
 // main.c: Clamshell, pair with the PC, talk or type to Claude, press deck buttons
 // and watch the PC's stats. L and R switch the top screen between panels.
+// X, Y, SELECT and D-pad up / down do what the config app on the PC says.
 #include <3ds.h>       // libctru: system services (graphics setup, input, apt)
 #include <citro2d.h>   // citro2d: 2D drawing on top of the 3DS GPU
 #include <string.h>    // strcmp
@@ -59,6 +60,27 @@ static void ask_claude(void)
     net_resume();
     if (ok)
         chat_send(text);
+}
+
+// The keys the config app can give a job (deck.c knows what each one does now).
+static const u32 JOB_KEYS = KEY_X | KEY_Y | KEY_SELECT | KEY_DUP | KEY_DDOWN;
+
+// Do the job of every job key pressed this frame.
+static void run_key_jobs(u32 down)
+{
+    for (u32 key = 1; key; key <<= 1) {   // each bit of the key mask in turn
+        if (!(down & key & JOB_KEYS))
+            continue;
+        KeyJob job = deck_key_job(key);
+        if (job == KEYJOB_PRESS) {
+            deck_press_key(key);
+        } else if (job == KEYJOB_TYPE && !chat_busy()) {
+            panel = PANEL_CLAUDE;   // typing to Claude shows the Claude panel first
+            ask_claude();
+        } else if (job == KEYJOB_NEW_CHAT) {
+            chat_clear();
+        }
+    }
 }
 
 static void ask_pairing_code(void)
@@ -204,18 +226,16 @@ int main(void)
             if (repeat & (KEY_DDOWN | KEY_CPAD_DOWN))
                 chat_scroll(1);
         } else if (state == NET_CONNECTED) {
-            // Talking or typing to Claude switches to the Claude panel first, from any panel.
+            // Talking to Claude switches to the Claude panel first, from any panel.
             if ((down & KEY_A) && !chat_busy()) {
                 panel = PANEL_CLAUDE;
                 if (!voice_start())
-                    chat_problem("The microphone didn't start. Press Y to type instead.");
-            } else if ((down & KEY_Y) && !chat_busy()) {
-                panel = PANEL_CLAUDE;
-                ask_claude();
+                    chat_problem("The microphone didn't start. Try typing instead.");
             } else if (tapped && ui_hit(BTN_NEW_CHAT, touch))
                 chat_clear();
             else if (tapped)
                 deck_tap(touch);
+            run_key_jobs(down);
             if (down & KEY_DLEFT)
                 deck_turn_page(-1);
             if (down & KEY_DRIGHT)
@@ -224,9 +244,12 @@ int main(void)
                 turn_panel(-1);
             if (down & KEY_R)
                 turn_panel(1);
-            if (panel == PANEL_CLAUDE && (repeat & (KEY_DUP | KEY_CPAD_UP)))
+            // The Circle Pad scrolls the chat; so does the D-pad while up / down have no job.
+            u32 scroll_up = KEY_CPAD_UP | (deck_key_job(KEY_DUP) == KEYJOB_NONE ? KEY_DUP : 0);
+            u32 scroll_down = KEY_CPAD_DOWN | (deck_key_job(KEY_DDOWN) == KEYJOB_NONE ? KEY_DDOWN : 0);
+            if (panel == PANEL_CLAUDE && (repeat & scroll_up))
                 chat_scroll(-1);
-            if (panel == PANEL_CLAUDE && (repeat & (KEY_DDOWN | KEY_CPAD_DOWN)))
+            if (panel == PANEL_CLAUDE && (repeat & scroll_down))
                 chat_scroll(1);
         }
 

@@ -149,6 +149,8 @@ class RelayServer:
             log.info("%s started a new chat", client.addr)
         elif kind == "press":
             await self.press(client, msg.get("page"), msg.get("slot"))
+        elif kind == "key":
+            await self.press_key(client, msg.get("key"))
         elif kind == "confirm":
             self.answer_confirm(client, msg)
         elif kind == "voice_start":
@@ -410,11 +412,22 @@ class RelayServer:
         """A button was tapped on the 3DS. Look it up in our own config and run it."""
         if not isinstance(page, str) or isinstance(slot, bool) or not isinstance(slot, int):
             return  # not a real press message
-        result = {"t": "action_result", "page": page, "slot": slot}
         button = self.config.deck.find(page, slot) if self.config else None
+        await self.press_button(client, button, {"t": "action_result", "page": page, "slot": slot},
+                                f"{page}/{slot}", "tap")
+
+    async def press_key(self, client: Client, key):
+        """A 3DS key with a job (X, SELECT, ...) was pressed: run the button it is mapped to."""
+        if not isinstance(key, str):
+            return
+        button = self.config.deck.find_key(key) if self.config else None
+        await self.press_button(client, button, {"t": "action_result", "key": key}, key, "key")
+
+    async def press_button(self, client: Client, button, result: dict, where: str, by: str):
+        """Run a button the 3DS pressed, by tap or key, and send the action_result."""
         if button is None:
             # The 3DS has an old deck: say so, and send it the current one.
-            log.warning("%s pressed %s/%s, but there is no button there", client.addr, page, slot)
+            log.warning("%s pressed %s, but there is no button there", client.addr, where)
             await client.send({**result, "ok": False, "text": "That button is gone. Deck updated."})
             if self.config:
                 await client.send(self.config.deck.for_3ds())
@@ -424,7 +437,7 @@ class RelayServer:
             # Switching pages happens on the 3DS; we just tell it where to go.
             await client.send({**result, "ok": True, "text": "", "show": button.action["page"]})
             return
-        ok, text = await self.run_button(client, button, "tap")
+        ok, text = await self.run_button(client, button, by)
         await client.send({**result, "ok": ok, "text": f"{button.label}: {text}"})
 
     async def run_button(self, client: Client, button, by: str) -> tuple[bool, str]:
@@ -553,6 +566,18 @@ class RelayServer:
         for client in list(self.clients):
             if client.device is not None:
                 await self.send_quietly(client, msg)
+
+    def online_devices(self) -> set:
+        """Device ids of the paired 3DS consoles connected right now."""
+        return {client.device for client in self.clients if client.device is not None}
+
+    def drop_device(self, device: str):
+        """Close the connection of a 3DS that was just unpaired. It will be asked for a code."""
+        for client in list(self.clients):
+            if client.device == device:
+                log.info("%s was unpaired, closing its connection", client.addr)
+                client.writer.close()
+        self.histories.pop(device, None)   # its chat goes too
 
     async def watch_config(self, every: float = CONFIG_CHECK_EVERY):
         """Runs forever: when you save config.json, load it and update every 3DS."""

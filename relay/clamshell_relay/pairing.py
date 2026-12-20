@@ -93,6 +93,16 @@ class Pairing:
         self.new_code()  # every code works only once
         return token
 
+    def forget(self, device: str) -> bool:
+        """Unpair one 3DS by its device id. Returns False if there was no such device."""
+        kept = [d for d in self.devices if d["id"] != device]
+        if len(kept) == len(self.devices):
+            return False
+        self.devices = kept
+        self._save()
+        log.info("unpaired %s", device[:8])
+        return True
+
     def forget_all(self):
         """Unpair every 3DS. They will need a new code."""
         self.devices = []

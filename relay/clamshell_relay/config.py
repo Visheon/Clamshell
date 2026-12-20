@@ -1,15 +1,20 @@
 """The deck: pages of buttons, loaded from config.json on the PC.
 
-The 3DS only ever says "page main, slot 3 was tapped". It never sends an action,
-so the relay can only run what is written in this file. That makes config.json
-the allowlist: no button in the file, no action on the PC.
+The 3DS only ever says "page main, slot 3 was tapped" or "X was pressed". It never
+sends an action, so the relay can only run what is written in this file. That makes
+config.json the allowlist: no button in the file, no action on the PC.
+
+The config app (webapp.py) edits the same file: problems() checks a whole new
+config before ConfigFile.save() writes it.
 """
 
+import hashlib
 import json
 import logging
 import os
 import re
-from dataclasses import dataclass
+import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .actions import ActionError, check_action
@@ -21,6 +26,13 @@ MAX_PAGES = 8
 MAX_LABEL = 24
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")   # short, lowercase, safe to show and log
 ASK_FIRST_TYPES = ("launch", "hotkey")      # the plan: these ask before Claude runs them
+
+# 3DS keys you can give a job, in the order the config app lists them. A, B, L, R,
+# Start and the D-pad's left and right always keep their own jobs.
+KEYS = ("x", "y", "select", "up", "down")
+# Jobs the 3DS does by itself, instead of pressing a deck button.
+BUILT_IN = {"type": "Type a question", "new_chat": "New chat"}
+DEFAULT_KEYS = {"y": "type"}   # a config.json from before milestone 9 has no "keys"
 
 
 class ConfigError(Exception):
@@ -58,6 +70,7 @@ class Page:
 @dataclass
 class Deck:
     pages: list
+    keys: dict = field(default_factory=dict)   # "x" -> a Button, or a BUILT_IN name like "type"
 
     def find(self, page_id, slot) -> Button | None:
         """The button at this page and slot, or None if there isn't one."""
@@ -74,6 +87,11 @@ class Deck:
                     return button
         return None
 
+    def find_key(self, key) -> Button | None:
+        """The deck button a 3DS key presses, or None (no job, or a built-in one)."""
+        job = self.keys.get(key)
+        return job if isinstance(job, Button) else None
+
     def claude_buttons(self) -> list[Button]:
         """The buttons Claude may press: "claude_allowed" and not just a page switch."""
         return [button for page in self.pages
@@ -82,7 +100,14 @@ class Deck:
 
     def for_3ds(self) -> dict:
         """The "deck" message: only what the 3DS needs to draw, never the actions."""
-        return {"t": "deck", "pages": [
+        keys = []
+        for key in KEYS:
+            job = self.keys.get(key)
+            if isinstance(job, Button):
+                keys.append({"key": key, "do": "press", "label": job.label})
+            elif job:
+                keys.append({"key": key, "do": job})
+        return {"t": "deck", "keys": keys, "pages": [
             {"id": p.id, "name": p.name, "cols": p.cols, "rows": p.rows,
              "buttons": [{"slot": b.slot, "label": b.label, "kind": b.action["type"]}
                          for b in sorted(p.buttons.values(), key=lambda b: b.slot)]}
@@ -151,13 +176,17 @@ def parse_deck(data) -> tuple[Deck, list[str]]:
         page = Page(page_id, str(raw.get("name", page_id))[:MAX_LABEL], cols, rows, {})
 
         for j, raw_button in enumerate(buttons):
+            # Name the button by its label if it has one: easier to find than "button 4".
+            label = raw_button.get("label") if isinstance(raw_button, dict) else None
+            has_label = isinstance(label, str) and label.strip()
+            what = f"button {label.strip()!r}" if has_label else f"button {j + 1}"
             try:
                 button = parse_button(raw_button, cols * rows, button_ids)
             except ConfigError as e:
-                warnings.append(f"{where}, button {j + 1}: {e}, skipped")
+                warnings.append(f"{where}, {what}: {e}, skipped")
                 continue
             if button.slot in page.buttons:
-                warnings.append(f"{where}, button {j + 1}: slot {button.slot} is taken, skipped")
+                warnings.append(f"{where}, {what}: slot {button.slot} is taken, skipped")
                 continue
             page.buttons[button.slot] = button
             button_ids.add(button.id)
@@ -176,7 +205,44 @@ def parse_deck(data) -> tuple[Deck, list[str]]:
                 warnings.append(f"page {page.id!r}, button {button.id!r}: "
                                 f"no page called {button.action['page']!r}, skipped")
                 del page.buttons[slot]
-    return Deck(pages), warnings
+    deck = Deck(pages)
+    deck.keys = parse_keys(data.get("keys", DEFAULT_KEYS), deck, warnings)
+    return deck, warnings
+
+
+def parse_keys(raw, deck: Deck, warnings: list) -> dict:
+    """Read "keys": {"x": "button-id", "y": "type", ...}. Bad entries become warnings."""
+    if not isinstance(raw, dict):
+        warnings.append("\"keys\" must be an object like {\"x\": \"mute\"}, ignored")
+        return {}
+    keys = {}
+    for key, job in raw.items():
+        if key not in KEYS:
+            warnings.append(f"keys: {key!r} can't be changed (use {', '.join(KEYS)})")
+        elif job in ("", None):
+            continue   # a key with no job
+        elif isinstance(job, str) and job in BUILT_IN:
+            keys[key] = job
+        elif isinstance(job, str) and deck.find_by_id(job):
+            keys[key] = deck.find_by_id(job)
+        else:
+            warnings.append(f"keys: {key!r} points at {job!r}, which is no button, ignored")
+    return keys
+
+
+def problems(data) -> list[str]:
+    """Everything wrong with a whole config, for the config app. Empty means it's fine.
+
+    The relay itself skips bad parts with a warning, so a typo can't stop it. The
+    config app is stricter: it won't save a file that has anything to skip.
+    """
+    try:
+        _, warnings = parse_deck(data)
+    except ConfigError as e:
+        return [str(e)]
+    _, more = parse_settings(data)
+    # "skipped" is what the relay does; the config app saves nothing instead.
+    return [warning.removesuffix(", skipped") for warning in warnings + more]
 
 
 def parse_settings(data: dict) -> tuple[Settings, list[str]]:
@@ -256,6 +322,38 @@ class ConfigFile:
             return False
         return self.reload()
 
+    def read(self) -> tuple[dict, str]:
+        """The file as JSON, plus its version (for the config app)."""
+        raw = self.path.read_bytes()
+        return json.loads(raw.decode("utf-8-sig")), version_of(raw)
+
+    def version(self) -> str:
+        try:
+            return version_of(self.path.read_bytes())
+        except OSError:
+            return ""
+
+    def save(self, data: dict) -> str:
+        """Write a new config.json, then load it. Returns the new version.
+
+        Check it with problems() first. The old file is kept as config.json.bak,
+        and the new one is written to a temporary file and then swapped in, so
+        the relay can never read a half-written file.
+        """
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if self.path.exists():
+            shutil.copyfile(self.path, self.path.with_suffix(".json.bak"))
+        temp = self.path.with_suffix(".json.tmp")
+        temp.write_text(text, "utf-8")
+        os.replace(temp, self.path)
+        self.reload()
+        return version_of(text.encode("utf-8"))
+
+
+def version_of(raw: bytes) -> str:
+    """A short fingerprint of the file. Any change to it gives a new one."""
+    return hashlib.sha256(raw).hexdigest()[:16]
+
 
 # Written to config.json the first time the relay runs. Edit the file to make it yours.
 STARTER_CONFIG = {
@@ -263,6 +361,7 @@ STARTER_CONFIG = {
     "location": "",
     "units": "metric",
     "web": True,
+    "keys": {"y": "type", "x": "play-pause"},
     "pages": [
         {"id": "main", "name": "Main", "grid": "3x2", "buttons": [
             {"slot": 0, "id": "spotify", "label": "Spotify",

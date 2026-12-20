@@ -6,17 +6,61 @@ The PC side of Clamshell. Needs Python 3.12 or newer.
 - Save your Anthropic API key (optional, needed for chat): `py -m clamshell_relay --set-key`
 - Run: `py -m clamshell_relay` (from this folder), or the VS Code task "relay: run".
   The window shows a 6-digit pairing code; type it on the 3DS the first time it connects.
+- Set it up in the browser: the config app is at http://localhost:47880 while the relay runs
+  (`--open` opens it for you).
 - Test without a 3DS: `py tools/fake_3ds.py --code 123456`, then `py tools/fake_3ds.py --ask "Hi"`,
   `py tools/fake_3ds.py --press main:0` to tap the first deck button, or
   `py tools/fake_3ds.py --say hello.wav` to send a recording (16-bit mono WAV) as voice, or
-  `py tools/fake_3ds.py --stats 10` to print the Status panel's numbers for 10 seconds.
+  `py tools/fake_3ds.py --stats 10` to print the Status panel's numbers for 10 seconds,
+  `py tools/fake_3ds.py --key x` to press X, or `py tools/fake_3ds.py --watch 60` to print every
+  deck the relay sends for a minute (save in the config app and watch it arrive).
 - Unit tests: `py -m unittest discover -v tests`, or the task "relay: test".
 - Other options: `--model`, `--whisper-model`, `--no-voice`, `--sensors-url`, `--no-sensors`,
-  `--forget-key`, `--unpair-all`
+  `--web-port`, `--open`, `--forget-key`, `--unpair-all`
   (see `py -m clamshell_relay --help`).
 
 Ports: TCP 47800 (the 3DS connects here), UDP 47801 (discovery).
 Paired 3DS consoles are saved in `%APPDATA%\Clamshell\paired.json` (token hashes only).
+
+## Config app
+
+Open http://localhost:47880 in a browser while the relay runs. It edits `config.json` for you:
+
+- **Deck:** add, rename, reorder and delete pages, pick a grid, and click a slot to add or change
+  a button (label, what it does, "Claude may press this", "Ask on the 3DS first", description).
+  Drag a button onto another slot to swap them, or onto a page tab to move it to that page.
+  The screen is drawn to the 3DS's own sizes, so it looks like the bottom screen.
+- **3DS keys:** give X, Y, SELECT, D-pad up or D-pad down a job (see below).
+- **Claude and web:** home town, units, and whether Claude may search the web.
+- **Pairing:** the pairing code, a button for a new one, and every paired 3DS (green when
+  connected) with an Unpair button. An unpaired 3DS is disconnected at once.
+
+**Save** (or Ctrl+S) sends the whole file to the relay, which checks it with the same rules it uses
+at start-up. If anything is wrong, nothing is saved and the page lists the problems. Otherwise the
+old file is kept as `config.json.bak`, the new one is written, and every connected 3DS gets the new
+deck straight away. If `config.json` was changed some other way since the page loaded it (in
+Notepad, or another tab), the save is refused rather than overwriting that change.
+
+Only this PC can open it: it listens on 127.0.0.1, answers only to the names `localhost` and
+`127.0.0.1`, and only takes changes that carry the page's own `X-Clamshell` header, so another
+website open in your browser can't change your deck.
+
+## 3DS keys
+
+`"keys"` in `config.json` gives some 3DS keys a job: pressing a deck button (by its `id`), or
+`"type"` (type a question) or `"new_chat"`, which the 3DS does itself.
+
+```json
+"keys": {"x": "play-pause", "y": "type", "select": "task-manager"}
+```
+
+- Keys you can change: `x`, `y`, `select`, `up`, `down` (the D-pad). A, B, L, R, START and the
+  D-pad's left and right keep their jobs.
+- Without `"keys"`, Y types a question, as before.
+- While D-pad up and down have no job they scroll the Claude chat; the Circle Pad always does.
+- The 3DS shows the jobs under the deck (`X Play / Pause   Y ask   < > pages`).
+- A key press works like a tap: the 3DS sends `{"t": "key", "key": "x"}` and the relay looks the
+  button up in its own config, runs it, and answers with `action_result`.
 
 ## Deck buttons
 

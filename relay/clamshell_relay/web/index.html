@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clamshell config</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo"></span>Clamshell <span class="muted">config</span></div>
+    <div id="pc" class="muted"></div>
+    <div class="spacer"></div>
+    <span id="dirty" class="dirty" hidden>Unsaved changes</span>
+    <button id="discard" class="ghost" hidden>Discard</button>
+    <button id="save" class="primary" disabled>Save</button>
+  </header>
+
+  <nav class="tabs">
+    <button data-tab="deck" class="current">Deck</button>
+    <button data-tab="keys">3DS keys</button>
+    <button data-tab="claude">Claude and web</button>
+    <button data-tab="pairing">Pairing <span id="online" class="pill"></span></button>
+  </nav>
+
+  <div id="banner" class="banner" hidden>
+    <span>config.json changed on the PC since you opened it.</span>
+    <button id="reload" class="ghost">Load it (lose my changes)</button>
+  </div>
+  <div id="problems" class="problems" hidden>
+    <strong>Not saved. Fix these first:</strong>
+    <ul id="problem-list"></ul>
+  </div>
+
+  <main>
+    <section id="tab-deck">
+      <div class="page-tabs" id="page-tabs"></div>
+      <div class="page-bar" id="page-bar"></div>
+      <div class="deck-layout">
+        <div>
+          <div class="screen" id="screen"></div>
+          <p class="hint">Click a slot to edit it, or an empty one to add a button.
+            Drag a button onto another slot to swap them, or onto a page tab to move it there.</p>
+        </div>
+        <div class="inspector" id="inspector"></div>
+      </div>
+    </section>
+
+    <section id="tab-keys" hidden>
+      <h2>3DS keys</h2>
+      <p class="hint">Give a key a job: press a deck button, or something the 3DS does itself.
+        A (talk), B (cancel), L and R (top screen), START (exit) and the D-pad's left and
+        right (pages) keep their own jobs.</p>
+      <div id="key-list" class="form"></div>
+      <p class="hint">D-pad up and down scroll the Claude chat while they have no job.
+        The Circle Pad always scrolls.</p>
+    </section>
+
+    <section id="tab-claude" hidden>
+      <h2>Claude and web</h2>
+      <div id="claude-form" class="form"></div>
+    </section>
+
+    <section id="tab-pairing" hidden>
+      <h2>Pairing</h2>
+      <div id="pairing"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>

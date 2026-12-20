@@ -6,6 +6,8 @@ Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --ask "open spotify" Claude presses buttons; answer y/n to confirm
   py tools/fake_3ds.py --ask "weather in Paris"  Claude checks the weather (or searches the web)
   py tools/fake_3ds.py --press media:1     tap slot 1 on the "media" page
+  py tools/fake_3ds.py --key x             press X, which runs the button the config app gave it
+  py tools/fake_3ds.py --watch 60          print every deck the relay sends for 60 seconds
   py tools/fake_3ds.py --say hello.wav     send a recording as if you held A and talked
   py tools/fake_3ds.py --stats 10          show the Status panel's numbers for 10 seconds
   py tools/fake_3ds.py                      just say hello and ping
@@ -15,6 +17,7 @@ The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its
 
 import argparse
 import json
+import select
 import socket
 import sys
 import time
@@ -106,6 +109,17 @@ def watch_stats(link, seconds):
     link.send({"t": "stats_watch", "on": False})
 
 
+def watch_deck(link, seconds):
+    """Print each deck the relay sends for a while: save in the config app and see it arrive."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        ready, _, _ = select.select([link.sock], [], [], 4)
+        if ready:
+            link.recv()   # prints the message
+        else:
+            link.send({"t": "ping"})   # quiet for 4 s: ping, like the 3DS, so the relay keeps us
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", help="skip discovery and connect here")
@@ -114,6 +128,8 @@ def main():
     parser.add_argument("--press", metavar="PAGE:SLOT", help="tap a deck button, e.g. main:0")
     parser.add_argument("--say", metavar="WAV", help="send a 16-bit mono WAV file as voice")
     parser.add_argument("--stats", type=float, metavar="SECONDS", help="watch PC stats for a while")
+    parser.add_argument("--key", help="press a 3DS key that has a job: x, y, select, up or down")
+    parser.add_argument("--watch", type=float, metavar="SECONDS", help="print decks the relay sends")
     args = parser.parse_args()
 
     if args.host:
@@ -146,6 +162,12 @@ def main():
         link.send({"t": "press", "page": page, "slot": int(slot)})
         while link.recv()["t"] != "action_result":
             pass
+    elif args.key:
+        link.send({"t": "key", "key": args.key.lower()})
+        while link.recv()["t"] != "action_result":
+            pass
+    elif args.watch:
+        watch_deck(link, args.watch)
     elif args.stats:
         watch_stats(link, args.stats)
     elif args.ask or args.say:

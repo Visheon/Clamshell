@@ -6,6 +6,7 @@ import getpass
 import logging
 import os
 import socket
+import webbrowser
 
 import anthropic
 
@@ -20,6 +21,7 @@ from .discovery import start_discovery
 from .pairing import Pairing, default_path
 from .protocol import TCP_PORT
 from .server import RelayServer
+from .webapp import WEB_PORT, WebApp
 
 def make_chat(model: str):
     """A ClaudeChat if we have an API key, else None (the deck still works without one)."""
@@ -32,7 +34,7 @@ def make_chat(model: str):
 
 
 async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_model: str | None,
-               sensors_url: str | None):
+               sensors_url: str | None, web_port: int, open_app: bool):
     pairing = Pairing(default_path())
     deck = config.ConfigFile(config_path)
     log_file = actionlog.ActionLog(actionlog.default_path())
@@ -41,6 +43,8 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
                         stats.Stats(sensors_url), weather.Weather())
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
+    webapp = WebApp(relay, web_port)
+    web_server = await webapp.start()
     watcher = asyncio.create_task(relay.watch_config())
     # The speech model loads when you hold A; this frees it again after 5 quiet minutes.
     voice_watcher = asyncio.create_task(relay.watch_voice()) if transcriber else None
@@ -55,8 +59,11 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
         logging.info("No home town yet: add \"location\": \"Your town\" to config.json for weather")
     logging.info("Web search is %s (\"web\" in config.json)", "on" if deck.settings.web else "off")
     logging.info("Pairing code: %s (type it on the 3DS when it asks)", pairing.code)
+    logging.info("Config app: %s (Ctrl+click to open)", webapp.url)
+    if open_app:
+        webbrowser.open(webapp.url)
     try:
-        async with server:
+        async with server, web_server:
             await server.serve_forever()
     finally:
         watcher.cancel()
@@ -80,6 +87,9 @@ if __name__ == "__main__":
                         help="LibreHardwareMonitor's data.json, for temperatures and the GPU")
     parser.add_argument("--no-sensors", action="store_true",
                         help="don't look for LibreHardwareMonitor")
+    parser.add_argument("--web-port", type=int, default=WEB_PORT,
+                        help="port of the config app at http://localhost:<port>")
+    parser.add_argument("--open", action="store_true", help="open the config app in the browser")
     parser.add_argument("--set-key", action="store_true", help="save your Anthropic API key and exit")
     parser.add_argument("--forget-key", action="store_true", help="delete the saved API key and exit")
     parser.add_argument("--unpair-all", action="store_true", help="unpair every 3DS and exit")
@@ -102,8 +112,12 @@ if __name__ == "__main__":
         try:
             asyncio.run(main(args.name, args.port, args.model, args.config,
                              None if args.no_voice else args.whisper_model,
-                             None if args.no_sensors else args.sensors_url))
+                             None if args.no_sensors else args.sensors_url,
+                             args.web_port, args.open))
         except KeyboardInterrupt:
             pass
         except config.ConfigError as e:
             logging.error("%s", e)
+        except OSError as e:
+            # Usually a port in use: another relay is already running.
+            logging.error("%s. Is the relay already running in another window?", e)
