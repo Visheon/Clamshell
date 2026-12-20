@@ -328,6 +328,36 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.recv(reader), {"t": "pong"})
         self.assertEqual(self.actions.ran, [])
 
+    async def test_mapped_key_presses_its_button(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "key", "key": "x"})   # the starter deck: X = Play / Pause
+        result = await self.recv(reader)
+        self.assertEqual(result, {"t": "action_result", "key": "x", "ok": True,
+                                  "text": "Play / Pause: done"})
+        self.assertEqual(self.actions.ran, [{"type": "media", "key": "play_pause"}])
+        self.assertEqual(json.loads(self.log.path.read_text().splitlines()[-1])["by"], "key")
+
+    async def test_key_without_a_button_gets_a_fresh_deck(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "key", "key": "y"})   # Y types on the 3DS; nothing to run here
+        self.assertFalse((await self.recv(reader))["ok"])
+        self.assertEqual((await self.recv(reader))["t"], "deck")
+        await self.send(writer, {"t": "key", "key": 5})     # not a key name: ignored
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.actions.ran, [])
+
+    async def test_unpaired_3ds_is_dropped(self):
+        reader, writer, token = await self.paired_connection()
+        device = self.pairing.check_token(token)
+        self.assertEqual(self.relay.online_devices(), {device})
+        self.pairing.forget(device)
+        self.relay.drop_device(device)
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")   # connection closed
+        reader, writer = await self.connect()
+        await self.send(writer, {"t": "hello", "token": token})
+        self.assertEqual((await self.recv(reader))["t"], "pair_needed")
+
     async def test_saving_config_pushes_the_new_deck(self):
         reader, writer, _ = await self.paired_connection()
         watcher = asyncio.create_task(self.relay.watch_config(every=0.05))
