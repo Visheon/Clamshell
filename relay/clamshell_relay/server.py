@@ -1,17 +1,21 @@
 """TCP server: one task per connected 3DS, reading lines and answering them.
 
-Most messages are one line of JSON. Voice is the exception: a "voice_data" line
-says how many bytes of raw audio follow it, and those bytes come straight after
-the line, with no newline. See read_audio().
+Most messages are one line of JSON. Voice and album art are the exceptions: a
+"voice_data" line from the 3DS says how many bytes of raw audio follow it, and a
+"media_art" line to the 3DS how many bytes of pixels. Those bytes come straight
+after the line, with no newline. See read_audio() and send_media().
 """
 
 import asyncio
+import hashlib
 import logging
 
 from . import VERSION
 from .actions import ActionError
+from .audio import short_name, switch_output
 from .claude import TOOL_NAME, WEATHER_TOOL_NAME, ClaudeError, build_tools
 from .config import Settings
+from .media import ART_SIZE, art_rgb565
 from .pairing import PairingError
 from .protocol import MAX_AUDIO_CHUNK, MAX_LINE, TCP_PORT, decode, encode
 from .voice import IDLE_UNLOAD, MAX_SECONDS, MIN_SECONDS, VoiceError, hint_from_labels
@@ -30,6 +34,20 @@ CONFIRM_GRACE = 5        # extra wait for the 3DS's answer to arrive before we g
 AUDIO_WAIT = 5.0         # seconds to wait for the bytes after a voice_data line
 VOICE_CHECK_EVERY = 30.0 # seconds between checks for an idle speech model to unload
 STATS_EVERY = 1.5        # seconds between PC stats updates while the Status panel is showing
+MEDIA_EVERY = 1.0        # seconds between "what's playing" updates while the Media panel is showing
+MEDIA_SETTLE = 0.3       # after a Media page press, wait this long for the player to catch up
+ART_TRIES = 3            # readings of a new song in which we look for its album art
+
+# The buttons of the Media page on the 3DS, and the action each one runs. The
+# 3DS only ever sends one of these names, so this list is the whole allowlist.
+MEDIA_PAGE = {
+    "previous": {"type": "media", "key": "previous"},
+    "play_pause": {"type": "media", "key": "play_pause"},
+    "next": {"type": "media", "key": "next"},
+    "volume_down": {"type": "volume", "change": "down", "step": 6},
+    "volume_up": {"type": "volume", "change": "up", "step": 6},
+    "output": {"type": "audio_output"},
+}
 
 NO_CHAT = "Chat is off: no API key on the PC. Run: py -m clamshell_relay --set-key"
 
@@ -48,19 +66,22 @@ class Client:
         self.recording = None    # bytearray of audio while A is held, else None
         self.rate = 0            # samples per second of that recording
         self.wants_stats = False # True while the 3DS shows the Status panel
+        self.wants_media = False # True while the 3DS shows the Media panel
+        self.art_sent = ""       # id of the album art this 3DS has, "" for none
         self.send_lock = asyncio.Lock()
 
-    async def send(self, msg: dict):
+    async def send(self, msg: dict, data: bytes = b""):
+        """Send one message. data, if given, goes straight after its line (album art)."""
         # The chat task and the read loop can both send; the lock stops their
         # bytes from interleaving.
         async with self.send_lock:
-            self.writer.write(encode(msg))
+            self.writer.write(encode(msg) + data)
             await self.writer.drain()
 
 
 class RelayServer:
     def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None,
-                 voice=None, stats=None, weather=None):
+                 voice=None, stats=None, weather=None, media=None, audio=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
@@ -72,6 +93,15 @@ class RelayServer:
         self.stats = stats       # a Stats (stats.py) that reads CPU, memory and so on, or None
         self.stats_lock = asyncio.Lock()  # one reading at a time, so network speeds come out right
         self.weather = weather   # a Weather (weather.py), or None to leave get_weather out
+        self.media = media       # a WindowsMedia (media.py), or None: no song on the Media panel
+        self.audio = audio       # a WindowsAudio (audio.py), or None: no output switching
+        self.media_lock = asyncio.Lock()   # one reading at a time
+        self.media_wake = asyncio.Event()  # set to send a Media update now, not in a second
+        self.media_failed = False          # stops a broken player filling the log every second
+        self.art_key = None      # the song the album art below belongs to (Track.key())
+        self.art_id = ""         # a short fingerprint of the art, "" when there is none
+        self.art = b""           # the art itself, 128 x 128 pixels in RGB565
+        self.art_tries = 0       # readings left in which to look for art for this song
         self.confirm_count = 0   # numbers the confirm cards: c1, c2, ...
         self.clients = set()
         self.histories = {}      # device id -> chat history, so a chat survives a reconnect
@@ -162,6 +192,10 @@ class RelayServer:
             log.info("%s cancelled a recording", client.addr)
         elif kind == "stats_watch":
             await self.stats_watch(client, msg.get("on") is True)
+        elif kind == "media_watch":
+            await self.media_watch(client, msg.get("on") is True)
+        elif kind == "media_key":
+            await self.media_key(client, msg.get("key"))
         else:
             log.warning("%s sent unknown message type %r", client.addr, kind)
 
@@ -406,6 +440,111 @@ class RelayServer:
             for client in watching:
                 await self.send_quietly(client, msg)
 
+    # ---- The Media panel and page ----
+
+    async def media_watch(self, client: Client, on: bool):
+        """The 3DS switched to the Media panel (on) or away from it (off)."""
+        client.wants_media = on
+        log.info("%s %s what's playing", client.addr, "wants" if on else "no longer wants")
+        if on:
+            client.art_sent = ""   # the 3DS may have thrown its picture away: send it again
+            await self.send_media([client])
+
+    async def media_key(self, client: Client, key):
+        """A button on the Media page was tapped: run its action and say how it went."""
+        action = MEDIA_PAGE.get(key) if isinstance(key, str) else None
+        if action is None:
+            return   # not one of the Media page's buttons
+        ok, text = await self.try_action(action, key)
+        log.info("%s media page %s: %s", client.addr, key, text)
+        self.note("ran", by="media page", device=client.device, button=key, ok=ok, result=text)
+        await client.send({"t": "media_result", "key": key, "ok": ok, "text": text})
+        # Show the change (paused, new output, ...) without waiting for the next tick.
+        # The player needs a moment to notice the key, so wait that long first.
+        asyncio.get_running_loop().call_later(MEDIA_SETTLE, self.media_wake.set)
+
+    async def read_media(self) -> dict:
+        """One "media" message: the song, the app, the album art's id and where the sound goes."""
+        msg = {"t": "media", "app": "", "title": "", "artist": "", "album": "", "playing": False,
+               "position": 0, "duration": 0, "art": "", "output": "", "volume": None, "muted": False}
+        if self.media:
+            try:
+                track = await self.media.track()
+                self.media_failed = False
+            except Exception:
+                if not self.media_failed:
+                    log.exception("reading what's playing failed")
+                self.media_failed = True
+                track = None
+            if track:
+                # Names are cut at 100 characters: the 3DS shows less than that anyway.
+                msg.update(app=track.app, title=track.title[:100], artist=track.artist[:100],
+                           album=track.album[:100], playing=track.playing,
+                           position=round(track.position, 1), duration=round(track.duration, 1),
+                           art=await self.album_art(track))
+        if self.audio:
+            try:
+                state = await asyncio.to_thread(self.audio.state)
+                if state.output:
+                    msg["output"] = short_name(state.output.name)
+                msg["volume"], msg["muted"] = state.volume, state.muted
+            except ActionError:
+                pass   # no output name this time; the song still shows
+        return msg
+
+    async def album_art(self, track) -> str:
+        """The id of the track's album art, fetching and shrinking it when the song changes.
+
+        Players often fill in the picture a moment after the title, so for a new
+        song we look a few times before deciding it has none.
+        """
+        if track.key() != self.art_key:
+            self.art_key, self.art_id, self.art, self.art_tries = track.key(), "", b"", ART_TRIES
+        if self.art_id or self.art_tries == 0:
+            return self.art_id
+        self.art_tries -= 1
+        try:
+            raw = await self.media.art()
+            if raw:
+                # Decoding and resizing takes a few milliseconds: keep it off the event loop.
+                self.art = await asyncio.to_thread(art_rgb565, raw)
+                self.art_id = hashlib.sha256(self.art).hexdigest()[:12]
+        except Exception as e:
+            log.info("couldn't read the album art: %r", e)
+        return self.art_id
+
+    async def send_media(self, clients: list):
+        """Read what's playing once and send it to these consoles, with new album art first."""
+        async with self.media_lock:
+            msg = await self.read_media()
+            for client in clients:
+                if msg["art"] and client.art_sent != msg["art"]:
+                    # The picture goes before the message that names it, so the 3DS
+                    # has it ready to draw. Its bytes follow the line, like voice_data.
+                    header = {"t": "media_art", "id": msg["art"], "w": ART_SIZE, "h": ART_SIZE,
+                              "bytes": len(self.art)}
+                    try:
+                        await client.send(header, self.art)
+                        client.art_sent = msg["art"]
+                    except (ConnectionError, RuntimeError):
+                        continue   # this 3DS just left
+                await self.send_quietly(client, msg)
+
+    async def watch_media(self, every: float = MEDIA_EVERY):
+        """Runs forever: while any 3DS shows the Media panel, send it what's playing.
+
+        Every second, or straight away when a Media page press sets media_wake.
+        """
+        while True:
+            try:
+                await asyncio.wait_for(self.media_wake.wait(), every)
+            except asyncio.TimeoutError:
+                pass
+            self.media_wake.clear()
+            watching = [c for c in self.clients if c.device is not None and c.wants_media]
+            if watching:
+                await self.send_media(watching)
+
     # ---- Deck buttons ----
 
     async def press(self, client: Client, page, slot):
@@ -445,18 +584,31 @@ class RelayServer:
 
         Returns (worked, what happened), e.g. (True, "opened"). Every run goes in the action log.
         """
-        try:
-            # Windows calls can block for a moment, so run them in a worker thread
-            # and keep the event loop free for the other connections.
-            ok, text = True, await asyncio.to_thread(self.actions.run, button.action)
-        except ActionError as e:
-            ok, text = False, str(e)
-        except Exception:
-            log.exception("action %r failed", button.id)
-            ok, text = False, "failed on the PC"
+        ok, text = await self.try_action(button.action, button.id)
         log.info("%s %s pressed %r: %s", client.addr, by, button.id, text)
         self.note("ran", by=by, device=client.device, button=button.id, ok=ok, result=text)
         return ok, text
+
+    async def try_action(self, action: dict, name: str) -> tuple[bool, str]:
+        """Run one action, catching every failure. Returns (worked, what happened)."""
+        try:
+            if action["type"] == "audio_output":
+                return True, await self.switch_output()
+            # Windows calls can block for a moment, so run them in a worker thread
+            # and keep the event loop free for the other connections.
+            return True, await asyncio.to_thread(self.actions.run, action)
+        except ActionError as e:
+            return False, str(e)
+        except Exception:
+            log.exception("action %r failed", name)
+            return False, "failed on the PC"
+
+    async def switch_output(self) -> str:
+        """Make the next sound output in config.json's "outputs" the default one."""
+        if self.audio is None:
+            raise ActionError("output switching is off on the PC (see the relay window)")
+        wanted = self.config.settings.outputs if self.config else []
+        return await asyncio.to_thread(switch_output, self.audio, wanted)
 
     def note(self, event: str, **fields):
         """Write one line to the action log, if there is one."""

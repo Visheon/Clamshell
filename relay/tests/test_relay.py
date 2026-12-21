@@ -15,14 +15,18 @@ from unittest import mock
 from clamshell_relay import server
 from clamshell_relay.actionlog import ActionLog
 from clamshell_relay.actions import ActionError
+from clamshell_relay.audio import AudioState, Output
 from clamshell_relay.claude import ClaudeError, Reply
 from clamshell_relay.config import ConfigFile
 from clamshell_relay.discovery import start_discovery
+from clamshell_relay.media import Track
 from clamshell_relay.pairing import Pairing
 from clamshell_relay.protocol import DISCOVERY_REQUEST, decode, encode
 from clamshell_relay.server import RelayServer
 from clamshell_relay.voice import VoiceError
 from clamshell_relay.weather import WeatherError
+
+from test_media import picture
 
 
 def free_port(kind):
@@ -133,6 +137,41 @@ class FakeStats:
                 "disks": [], "uptime": 60, "sensors": False, "n": self.samples}
 
 
+class FakeMedia:
+    """Stands in for WindowsMedia: one song, with a red picture as its album art."""
+
+    def __init__(self):
+        self.song = Track("Spotify", "Song", "Artist", "Album", True, 10.0, 200.0)
+        self.picture = picture((255, 0, 0))
+        self.art_reads = 0
+
+    async def track(self):
+        return self.song
+
+    async def art(self):
+        self.art_reads += 1
+        return self.picture
+
+
+class FakeAudio:
+    """Stands in for WindowsAudio: speakers and headphones, speakers playing."""
+
+    SPEAKERS = Output("id-1", "Speakers (Realtek(R) Audio)")
+    HEADPHONES = Output("id-2", "Headphones (USB Audio)")
+
+    def __init__(self):
+        self.current = self.SPEAKERS
+
+    def outputs(self):
+        return [self.SPEAKERS, self.HEADPHONES]
+
+    def state(self):
+        return AudioState(self.current, 42, False)
+
+    def set_output(self, output_id):
+        self.current = next(o for o in self.outputs() if o.id == output_id)
+
+
 class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -147,8 +186,11 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.voice = FakeVoice()
         self.stats = FakeStats()
         self.weather = FakeWeather()
+        self.media = FakeMedia()
+        self.audio = FakeAudio()
         self.relay = RelayServer("TEST-PC", self.pairing, self.chat, self.config, self.actions,
-                                 self.log, self.voice, self.stats, self.weather)
+                                 self.log, self.voice, self.stats, self.weather,
+                                 media=self.media, audio=self.audio)
         self.server = await self.relay.start("127.0.0.1", self.tcp_port)
         self.discovery = await start_discovery("TEST-PC", self.tcp_port, self.udp_port, "127.0.0.1")
         self.writers = []
@@ -692,6 +734,108 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await self.ask(writer, reader, "weather Atlantis")
         self.assertEqual((await self.recv(reader))["text"],
                          "weather:\nNo weather: No place called 'Atlantis' was found.")
+
+    # ---- Media panel, Media page and output switching (milestone 10) ----
+    async def recv_art(self, reader):
+        """Read a media_art line and the pixels after it. Returns (message, pixels)."""
+        msg = await self.recv(reader)
+        self.assertEqual(msg["t"], "media_art")
+        return msg, await asyncio.wait_for(reader.readexactly(msg["bytes"]), 2)
+
+    async def test_media_comes_with_its_art_once(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "media_watch", "on": True})
+        art, pixels = await self.recv_art(reader)           # the picture comes first
+        self.assertEqual((art["w"], art["h"], len(pixels)), (128, 128, 128 * 128 * 2))
+        self.assertEqual(pixels[:2], b"\x00\xf8")           # red, in RGB565
+        media = await self.recv(reader)
+        self.assertEqual((media["t"], media["title"], media["app"], media["art"]),
+                         ("media", "Song", "Spotify", art["id"]))
+        self.assertEqual((media["output"], media["volume"], media["playing"]), ("Speakers", 42, True))
+
+        watcher = asyncio.create_task(self.relay.watch_media(every=0.05))
+        try:
+            again = await self.recv(reader)                # the next tick: no picture this time
+            self.assertEqual((again["t"], again["art"]), ("media", art["id"]))
+            self.assertEqual(self.media.art_reads, 1)
+
+            self.media.song = Track("Spotify", "Next song", "Artist", "Other", True, 0.0, 180.0)
+            self.media.picture = picture((0, 0, 255))
+            msg = await self.recv(reader)
+            while msg["t"] != "media_art":                 # a tick may have been on its way
+                msg = await self.recv(reader)
+            new_pixels = await reader.readexactly(msg["bytes"])
+            self.assertNotEqual(msg["id"], art["id"])
+            self.assertEqual(new_pixels[:2], b"\x1f\x00")   # blue
+            self.assertEqual((await self.recv(reader))["title"], "Next song")
+        finally:
+            watcher.cancel()
+
+    async def test_nothing_playing(self):
+        reader, writer, _ = await self.paired_connection()
+        self.media.song = None
+        await self.send(writer, {"t": "media_watch", "on": True})
+        media = await self.recv(reader)
+        self.assertEqual((media["t"], media["title"], media["art"], media["output"]),
+                         ("media", "", "", "Speakers"))
+
+    async def test_watching_again_sends_the_art_again(self):
+        reader, writer, _ = await self.paired_connection()
+        for _ in range(2):
+            await self.send(writer, {"t": "media_watch", "on": True})
+            await self.recv_art(reader)
+            self.assertEqual((await self.recv(reader))["t"], "media")
+            await self.send(writer, {"t": "media_watch", "on": False})
+        self.assertEqual(self.media.art_reads, 1)   # read once, sent twice
+
+    async def test_media_page_buttons_run_their_actions(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "media_key", "key": "next"})
+        self.assertEqual(await self.recv(reader),
+                         {"t": "media_result", "key": "next", "ok": True, "text": "done"})
+        await self.send(writer, {"t": "media_key", "key": "volume_up"})
+        self.assertTrue((await self.recv(reader))["ok"])
+        self.assertEqual(self.actions.ran, [{"type": "media", "key": "next"},
+                                            {"type": "volume", "change": "up", "step": 6}])
+        # Anything that isn't a Media page button is ignored.
+        await self.send(writer, {"t": "media_key", "key": "launch"})
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(len(self.actions.ran), 2)
+
+    async def test_output_button_needs_two_outputs_then_switches(self):
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "media_key", "key": "output"})
+        result = await self.recv(reader)
+        self.assertFalse(result["ok"])
+        self.assertIn("pick two outputs", result["text"])
+
+        self.write_config([], outputs=["Speakers", "Headphones"])
+        self.config.reload()
+        await self.send(writer, {"t": "media_key", "key": "output"})
+        self.assertEqual((await self.recv(reader))["text"], "now Headphones")
+        self.assertEqual(self.audio.current, FakeAudio.HEADPHONES)
+        await self.send(writer, {"t": "media_key", "key": "output"})
+        self.assertEqual((await self.recv(reader))["text"], "now Speakers")
+
+    async def test_deck_button_and_claude_can_switch_outputs(self):
+        self.write_config([{"slot": 0, "id": "output", "label": "Output",
+                            "action": {"type": "audio_output"}, "claude_allowed": True}],
+                          outputs=["Speakers", "Headphones"])
+        self.config.reload()
+        reader, writer, _ = await self.paired_connection()
+        await self.send(writer, {"t": "press", "page": "main", "slot": 0})
+        self.assertEqual((await self.recv(reader))["text"], "Output: now Headphones")
+        await self.ask(writer, reader, "press output")
+        self.assertEqual(await self.recv(reader), {"t": "chat_action", "ok": True, "text": "Output: now Speakers"})
+
+    async def test_media_before_pairing_is_ignored(self):
+        reader, writer = await self.connect()
+        await self.send(writer, {"t": "media_watch", "on": True})
+        await self.send(writer, {"t": "media_key", "key": "next"})
+        await self.send(writer, {"t": "ping"})
+        self.assertEqual(await self.recv(reader), {"t": "pong"})
+        self.assertEqual(self.actions.ran, [])
 
     def write_config(self, buttons, **settings):
         """Replace config.json with one page holding these buttons, plus any settings
