@@ -28,7 +28,7 @@
 typedef struct {
     bool used;
     char label[LABEL_BYTES];
-    char kind[12];           // "launch", "hotkey", ... only used for the small tag
+    char kind[16];           // "launch", "audio_output", ... only used for the small tag
 } DeckButton;
 
 typedef struct {
@@ -313,6 +313,7 @@ static const char *kind_tag(const char *kind)
     if (strcmp(kind, "hotkey") == 0)  return "keys";
     if (strcmp(kind, "media") == 0)   return "media";
     if (strcmp(kind, "volume") == 0)  return "vol";
+    if (strcmp(kind, "audio_output") == 0) return "audio";
     if (strcmp(kind, "page") == 0)    return "page";
     return "";
 }
