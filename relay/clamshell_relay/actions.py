@@ -11,7 +11,7 @@ import os
 import sys
 import webbrowser
 
-TYPES = ("launch", "website", "hotkey", "media", "volume", "page")
+TYPES = ("launch", "website", "hotkey", "media", "volume", "audio_output", "page")
 
 # Windows "virtual key" codes for the keys a hotkey may use.
 NAMED_KEYS = {
@@ -97,6 +97,10 @@ def check_action(action) -> dict:
         if isinstance(step, bool) or not isinstance(step, int) or not 2 <= step <= 20:
             raise ActionError("volume \"step\" must be a whole number from 2 to 20")
         return {"type": kind, "change": action["change"], "step": step}
+    if kind == "audio_output":
+        # Which outputs to switch between is a setting ("outputs" in config.json),
+        # shared by every such button and the 3DS Media page.
+        return {"type": kind}
     # kind == "page": the config loader checks that the page exists.
     return {"type": kind, "page": text("page")}
 

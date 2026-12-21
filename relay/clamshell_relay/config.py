@@ -24,6 +24,7 @@ log = logging.getLogger("config")
 GRIDS = {"3x2": (3, 2), "3x3": (3, 3), "4x3": (4, 3)}   # columns x rows
 MAX_PAGES = 8
 MAX_LABEL = 24
+MAX_OUTPUTS = 4      # sound outputs the Output button can switch between
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")   # short, lowercase, safe to show and log
 ASK_FIRST_TYPES = ("launch", "hotkey")      # the plan: these ask before Claude runs them
 
@@ -52,10 +53,12 @@ class Button:
 
 @dataclass
 class Settings:
-    """The settings next to "pages" in config.json (milestone 8)."""
+    """The settings next to "pages" in config.json (milestones 8 and 10)."""
     location: str = ""      # home town for the weather and local web results, e.g. "Leeds"
     units: str = "metric"   # "metric" (C, km/h) or "imperial" (F, mph)
     web: bool = True        # may Claude search the web and read pages?
+    # Sound outputs to switch between, by name, e.g. ["Speakers", "Headphones"].
+    outputs: list = field(default_factory=list)
 
 
 @dataclass
@@ -246,7 +249,7 @@ def problems(data) -> list[str]:
 
 
 def parse_settings(data: dict) -> tuple[Settings, list[str]]:
-    """Read location, units and web. A bad value falls back to the default with a warning."""
+    """Read location, units, web and outputs. A bad value falls back to the default with a warning."""
     settings, warnings = Settings(), []
     location = data.get("location", "")
     if isinstance(location, str):
@@ -263,6 +266,14 @@ def parse_settings(data: dict) -> tuple[Settings, list[str]]:
         settings.web = web
     else:
         warnings.append("\"web\" must be true or false, using true")
+    outputs = data.get("outputs", [])
+    if isinstance(outputs, list) and all(isinstance(name, str) for name in outputs):
+        names = [name.strip()[:80] for name in outputs if name.strip()]
+        settings.outputs = names[:MAX_OUTPUTS]
+        if len(names) > MAX_OUTPUTS:
+            warnings.append(f"\"outputs\": only the first {MAX_OUTPUTS} are used")
+    else:
+        warnings.append("\"outputs\" must be a list of names like [\"Speakers\", \"Headphones\"], ignored")
     return settings, warnings
 
 
@@ -361,6 +372,7 @@ STARTER_CONFIG = {
     "location": "",
     "units": "metric",
     "web": True,
+    "outputs": [],
     "keys": {"y": "type", "x": "play-pause"},
     "pages": [
         {"id": "main", "name": "Main", "grid": "3x2", "buttons": [

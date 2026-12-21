@@ -31,6 +31,15 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings, Settings())
         self.assertEqual(len(warnings), 3)
 
+    def test_outputs_are_trimmed_and_capped(self):
+        settings, warnings = parse_settings({"outputs": [" Speakers ", "", "A", "B", "C", "D"]})
+        self.assertEqual(settings.outputs, ["Speakers", "A", "B", "C"])
+        self.assertEqual(len(warnings), 1)
+
+    def test_bad_outputs_are_ignored(self):
+        settings, warnings = parse_settings({"outputs": "Speakers"})
+        self.assertEqual((settings.outputs, len(warnings)), ([], 1))
+
 
 class ParseTests(unittest.TestCase):
     def test_starter_config_is_valid(self):

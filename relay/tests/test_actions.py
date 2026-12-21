@@ -39,6 +39,8 @@ class CheckTests(unittest.TestCase):
                          {"type": "launch", "target": "spotify:", "args": ""})
         self.assertEqual(check_action({"type": "volume", "change": "up"})["step"], 6)
         self.assertEqual(check_action({"type": "hotkey", "keys": "CTRL+M"})["keys"], "ctrl+m")
+        # The outputs come from the settings, so anything else in the action is dropped.
+        self.assertEqual(check_action({"type": "audio_output", "x": 1}), {"type": "audio_output"})
 
     def test_bad_actions(self):
         bad = [
