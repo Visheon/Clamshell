@@ -16,7 +16,7 @@ from clamshell_relay.protocol import decode, encode
 from clamshell_relay.server import RelayServer
 from clamshell_relay.webapp import WebApp
 
-from test_relay import FakeActions, free_port   # shared with the relay tests
+from test_relay import FakeActions, FakeAudio, free_port   # shared with the relay tests
 
 
 class WebAppTests(unittest.IsolatedAsyncioTestCase):
@@ -175,6 +175,30 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")   # disconnected
         status, _ = await self.api("POST", "/api/pairing/forget", {"id": device})
         self.assertEqual(status, 404)
+
+    # ---- Sound outputs (milestone 10) ----
+    async def test_outputs_say_which_one_plays(self):
+        self.relay.audio = FakeAudio()
+        status, data = await self.api("GET", "/api/outputs")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["outputs"], [{"name": "Speakers (Realtek(R) Audio)", "current": True},
+                                           {"name": "Headphones (USB Audio)", "current": False}])
+
+    async def test_outputs_without_pycaw_say_why(self):
+        status, data = await self.api("GET", "/api/outputs")   # this relay has no audio
+        self.assertEqual((status, data["outputs"]), (200, []))
+        self.assertIn("requirements.txt", data["error"])
+
+    async def test_saving_outputs_checks_them(self):
+        config, version = self.config.read()
+        config["outputs"] = "Speakers"
+        status, data = await self.api("PUT", "/api/config", {"config": config, "version": version})
+        self.assertEqual(status, 400)
+        self.assertIn("outputs", data["problems"][0])
+        config["outputs"] = ["Speakers (Realtek(R) Audio)", "Headphones (USB Audio)"]
+        status, _ = await self.api("PUT", "/api/config", {"config": config, "version": version})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.config.settings.outputs[1], "Headphones (USB Audio)")
 
 
 if __name__ == "__main__":
