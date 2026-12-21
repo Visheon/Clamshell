@@ -17,3 +17,4 @@ Thumbs.db
 
 # Fake 3DS pairing token (relay/tools)
 relay/tools/fake_3ds_token.txt
+relay/tools/fake_3ds_art.png

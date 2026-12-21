@@ -10,6 +10,9 @@ Run from the relay folder while the relay runs:
   py tools/fake_3ds.py --watch 60          print every deck the relay sends for 60 seconds
   py tools/fake_3ds.py --say hello.wav     send a recording as if you held A and talked
   py tools/fake_3ds.py --stats 10          show the Status panel's numbers for 10 seconds
+  py tools/fake_3ds.py --media 10          show what's playing for 10 seconds (art: fake_3ds_art.png)
+  py tools/fake_3ds.py --media-key output  tap a Media page button: previous, play_pause, next,
+                                           volume_down, volume_up or output
   py tools/fake_3ds.py                      just say hello and ping
 The token is kept in tools/fake_3ds_token.txt, like the real 3DS keeps it on its SD card.
 """
@@ -28,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from clamshell_relay.protocol import DISCOVERY_PORT, DISCOVERY_REQUEST, TCP_PORT  # noqa: E402
 
 TOKEN_FILE = Path(__file__).resolve().parent / "fake_3ds_token.txt"
+ART_FILE = Path(__file__).resolve().parent / "fake_3ds_art.png"
 
 
 def discover(timeout=2.0):
@@ -66,7 +70,26 @@ class Link:
             sys.exit("The relay closed the connection.")
         msg = json.loads(line)
         print("<-", msg)
+        if msg["t"] == "media_art":
+            # The pixels come straight after the line, like voice_data the other way.
+            save_art(self.file.read(msg["bytes"]), msg["w"], msg["h"])
         return msg
+
+
+def save_art(pixels, width, height):
+    """Turn the RGB565 album art back into a PNG, so you can see what the 3DS would draw."""
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        print(f"   got {len(pixels)} bytes of album art (install Pillow to save it)")
+        return
+    packed = np.frombuffer(pixels, dtype="<u2").reshape(height, width).astype(np.uint32)
+    red = (packed >> 11 & 0x1F) * 255 // 31
+    green = (packed >> 5 & 0x3F) * 255 // 63
+    blue = (packed & 0x1F) * 255 // 31
+    Image.fromarray(np.dstack([red, green, blue]).astype(np.uint8)).save(ART_FILE)
+    print(f"   album art saved in {ART_FILE.name}")
 
     
 def answer_confirm(link, msg):
@@ -109,6 +132,16 @@ def watch_stats(link, seconds):
     link.send({"t": "stats_watch", "on": False})
 
 
+def watch_media(link, seconds):
+    """Ask for what's playing like the Media panel does, and print it for a while."""
+    link.send({"t": "media_watch", "on": True})
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if link.recv()["t"] == "media":
+            link.send({"t": "ping"})   # keeps the link alive, like the 3DS's own pings
+    link.send({"t": "media_watch", "on": False})
+
+
 def watch_deck(link, seconds):
     """Print each deck the relay sends for a while: save in the config app and see it arrive."""
     end = time.monotonic() + seconds
@@ -130,6 +163,8 @@ def main():
     parser.add_argument("--stats", type=float, metavar="SECONDS", help="watch PC stats for a while")
     parser.add_argument("--key", help="press a 3DS key that has a job: x, y, select, up or down")
     parser.add_argument("--watch", type=float, metavar="SECONDS", help="print decks the relay sends")
+    parser.add_argument("--media", type=float, metavar="SECONDS", help="watch what's playing for a while")
+    parser.add_argument("--media-key", metavar="KEY", help="tap a Media page button, e.g. play_pause")
     args = parser.parse_args()
 
     if args.host:
@@ -170,6 +205,12 @@ def main():
         watch_deck(link, args.watch)
     elif args.stats:
         watch_stats(link, args.stats)
+    elif args.media:
+        watch_media(link, args.media)
+    elif args.media_key:
+        link.send({"t": "media_key", "key": args.media_key})
+        while link.recv()["t"] != "media_result":
+            pass
     elif args.ask or args.say:
         if args.say:
             say(link, args.say)
