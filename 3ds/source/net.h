@@ -40,6 +40,10 @@ bool net_send_bytes(const void *data, size_t len);
 typedef void (*NetHandler)(const char *type, json_t *msg);
 void net_set_handler(NetHandler handler);
 
+// The raw bytes that came after the message being handled (the pixels after
+// "media_art"), and how many. Only valid inside the handler; NULL for other messages.
+const void *net_payload(size_t *len);
+
 // Call after the app was frozen for a while (the keyboard was open), so the
 // silence doesn't count as a dead link.
 void net_resume(void);

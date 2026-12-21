@@ -26,6 +26,7 @@
 #define SOC_BUFFER_SIZE 0x100000 // 1 MB handed to the socket service (must be 4 KB aligned)
 #define RX_SIZE 16384 // big enough for a long Claude reply on one line
 #define TX_SIZE 131072 // bytes waiting to go out: about 4 seconds of voice
+#define MAX_PAYLOAD 65536 // most raw bytes the relay may send after one line (album art is 32 KB)
 
 // ---- State, all private to this file ("static") ----
 static u32 *soc_buffer;
@@ -44,11 +45,29 @@ static char status[96];
 static NetHandler handler;       // where chat messages go (set by main.c)
 static bool sent_token;          // did our last hello include a saved token?
 
+// Raw bytes that follow a line, like the pixels after "media_art". While
+// payload_msg is set, incoming bytes fill payload instead of making lines.
+static json_t *payload_msg;      // the line the bytes belong to, kept until they're all here
+static unsigned char *payload;
+static size_t payload_got, payload_want;
+static const unsigned char *delivered;   // what net_payload() returns while the handler runs
+static size_t delivered_len;
+
 static void set_state(NetState s, const char *text)
 {
     state = s;
     state_since = osGetTime();
     snprintf(status, sizeof status, "%s", text);
+}
+
+// Throw away a half-received payload (the link dropped in the middle of it).
+static void drop_payload(void)
+{
+    json_decref(payload_msg);   // safe on NULL
+    free(payload);
+    payload_msg = NULL;
+    payload = NULL;
+    payload_got = payload_want = 0;
 }
 
 static void close_socket(void)
@@ -59,6 +78,7 @@ static void close_socket(void)
     }
     rx_len = 0;
     tx_len = 0;
+    drop_payload();
 }
 
 // Drop the connection and wait a moment. After two failures in a row the
@@ -125,6 +145,25 @@ static void handle_line(const char *line)
         return;
     const char *t = json_string_value(json_object_get(msg, "t"));
 
+    // A line with "bytes" from the relay says raw bytes follow it. Keep the line
+    // and collect them first; the handler sees both once they're all here.
+    json_t *bytes = json_object_get(msg, "bytes");
+    if (t && json_is_integer(bytes)) {
+        json_int_t want = json_integer_value(bytes);
+        unsigned char *buffer = want > 0 && want <= MAX_PAYLOAD ? malloc(want) : NULL;
+        if (!buffer) {
+            // Too big, or no memory: we can't skip them safely, so start the link again.
+            json_decref(msg);
+            fail("The PC sent too much at once");
+            return;
+        }
+        payload_msg = msg;   // freed by finish_payload() or drop_payload()
+        payload = buffer;
+        payload_want = want;
+        payload_got = 0;
+        return;
+    }
+
     if (!t) {
         // not a message we can understand: ignore it
     } else if (strcmp(t, "welcome") == 0) {
@@ -156,8 +195,60 @@ static void handle_line(const char *line)
     json_decref(msg);
 }
 
-// Read whatever has arrived, split it on '\n', handle each line.
-// Returns false if the connection is gone.
+// All the bytes after a line have arrived: hand the line to main.c, which can
+// read the bytes with net_payload() while it runs.
+static void finish_payload(void)
+{
+    // Take them out of the "collecting" variables first: if the handler sends
+    // something and the link fails, close_socket() must not free them under it.
+    json_t *msg = payload_msg;
+    unsigned char *data = payload;
+    delivered = data;
+    delivered_len = payload_got;
+    payload_msg = NULL;
+    payload = NULL;
+    payload_got = payload_want = 0;
+
+    if (handler)
+        handler(json_string_value(json_object_get(msg, "t")), msg);
+    delivered = NULL;
+    delivered_len = 0;
+    free(data);
+    json_decref(msg);
+}
+
+// Go through what's in rx: payload bytes first if we're collecting some, then
+// whole lines. Uses memchr, not strchr, because payload bytes can be zero.
+static void split_lines(void)
+{
+    int start = 0;
+    while (start < rx_len && sock >= 0) {   // handle_line() may have closed the link
+        if (payload_msg) {
+            size_t take = rx_len - start;
+            if (take > payload_want - payload_got)
+                take = payload_want - payload_got;
+            memcpy(payload + payload_got, rx + start, take);
+            payload_got += take;
+            start += take;
+            if (payload_got == payload_want)
+                finish_payload();
+            continue;
+        }
+        char *nl = memchr(rx + start, '\n', rx_len - start);
+        if (!nl)
+            break;   // only half a line so far
+        *nl = '\0';
+        handle_line(rx + start);
+        start = nl - rx + 1;
+    }
+    if (sock < 0)
+        return;   // the link was closed (and rx emptied) while handling a line
+    // Move any half line to the front of the buffer for next time.
+    rx_len -= start;
+    memmove(rx, rx + start, rx_len);
+}
+
+// Read whatever has arrived and handle it. Returns false if the connection is gone.
 static bool receive_lines(void)
 {
     for (;;) {
@@ -168,17 +259,9 @@ static bool receive_lines(void)
             return errno == EAGAIN || errno == EWOULDBLOCK;  // nothing more for now
         rx_len += n;
         last_rx = osGetTime();
-
-        char *start = rx, *nl;
-        rx[rx_len] = '\0';
-        while ((nl = strchr(start, '\n')) != NULL) {
-            *nl = '\0';
-            handle_line(start);
-            start = nl + 1;
-        }
-        // Move any half line to the front of the buffer for next time.
-        rx_len -= (int)(start - rx);
-        memmove(rx, start, rx_len);
+        split_lines();
+        if (sock < 0)
+            return true;   // a line made us drop the link; fail() already set the state
         if (rx_len >= RX_SIZE - 1)
             return false;  // a line longer than our buffer: treat as broken
     }
@@ -352,6 +435,12 @@ void net_resume(void)
     // the link is still alive. If it isn't, the silence check catches it.
     last_rx = osGetTime();
     last_ping = 0;
+}
+
+const void *net_payload(size_t *len)
+{
+    *len = delivered_len;
+    return delivered;
 }
 
 NetState    net_state(void)       { return state; }
