@@ -9,24 +9,28 @@
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="logo"></span>Clamshell <span class="muted">config</span></div>
+    <div class="brand"><span class="logo" id="logo"></span>Clamshell <span class="muted">config</span></div>
     <div id="pc" class="muted"></div>
+    <span id="conn" class="conn">3DS not connected</span>
     <div class="spacer"></div>
     <span id="dirty" class="dirty" hidden>Unsaved changes</span>
     <button id="discard" class="ghost" hidden>Discard</button>
     <button id="save" class="primary" disabled>Save</button>
+    <button id="gear" class="icon-button" title="Settings and themes" aria-label="Settings and themes"></button>
   </header>
 
   <nav class="tabs">
     <button data-tab="deck" class="current">Deck</button>
+    <button data-tab="top">Top screen</button>
+    <button data-tab="themes">Themes</button>
+    <button data-tab="wallpaper">Wallpaper</button>
     <button data-tab="keys">3DS keys</button>
-    <button data-tab="media">Media</button>
     <button data-tab="claude">Claude and web</button>
     <button data-tab="pairing">Pairing <span id="online" class="pill"></span></button>
   </nav>
 
   <div id="banner" class="banner" hidden>
-    <span>config.json changed on the PC since you opened it.</span>
+    <span>A file changed on the PC since you opened it.</span>
     <button id="reload" class="ghost">Load it (lose my changes)</button>
   </div>
   <div id="problems" class="problems" hidden>
@@ -36,15 +40,56 @@
 
   <main>
     <section id="tab-deck">
-      <div class="page-tabs" id="page-tabs"></div>
-      <div class="page-bar" id="page-bar"></div>
+      <div class="page-pills" id="page-tabs"></div>
       <div class="deck-layout">
-        <div>
-          <div class="screen" id="screen"></div>
-          <p class="hint">Click a slot to edit it, or an empty one to add a button.
-            Drag a button onto another slot to swap them, or onto a page tab to move it there.</p>
+        <div class="preview">
+          <div class="console">
+            <div class="screen top-screen" id="top-screen"></div>
+            <div class="hinge"></div>
+            <div class="screen bottom-screen" id="screen"></div>
+          </div>
+          <p class="hint">Preview of both screens. Click a tile to edit it, or + to add one. Drag a tile onto
+            another slot to swap them, or onto a page pill to move it there. Click the page you're on to
+            change its name, icon and colour.</p>
         </div>
-        <div class="inspector" id="inspector"></div>
+        <aside class="inspector" id="inspector"></aside>
+      </div>
+    </section>
+
+    <section id="tab-top" hidden>
+      <h2>Top screen</h2>
+      <p class="hint">L and R go through these panels on the 3DS, in this order. The header shows each one as an icon.</p>
+      <div id="top-form" class="form"></div>
+    </section>
+
+    <section id="tab-themes" hidden>
+      <h2>Themes</h2>
+      <div class="deck-layout">
+        <div class="preview">
+          <div class="console still">
+            <div class="screen top-screen" id="theme-top"></div>
+            <div class="hinge"></div>
+            <div class="screen bottom-screen" id="theme-bottom"></div>
+          </div>
+          <p class="hint">How the 3DS looks in this theme. Press Save to send it to the 3DS.</p>
+        </div>
+        <aside class="inspector" id="themes-form"></aside>
+      </div>
+    </section>
+
+    <section id="tab-wallpaper" hidden>
+      <h2>Wallpaper</h2>
+      <div class="deck-layout">
+        <div class="preview">
+          <div class="console still">
+            <div class="screen top-screen" id="wall-top"></div>
+            <div class="hinge"></div>
+            <div class="screen bottom-screen" id="wall-bottom"></div>
+          </div>
+          <p class="hint">How the 3DS looks with these settings. Picture changes go to the 3DS straight
+            away; press Save for the rest.</p>
+        </div>
+        <aside class="inspector" id="wallpaper-form"></aside>
       </div>
     </section>
 
@@ -58,13 +103,6 @@
         The Circle Pad always scrolls.</p>
     </section>
 
-    <section id="tab-media" hidden>
-      <h2>Media</h2>
-      <p class="hint">The 3DS's Media panel shows what's playing on this PC. Its Output button,
-        and any deck button set to "Switch audio output", moves the sound to the next output ticked here.</p>
-      <div id="media-form" class="form"></div>
-    </section>
-
     <section id="tab-claude" hidden>
       <h2>Claude and web</h2>
       <div id="claude-form" class="form"></div>
@@ -74,8 +112,15 @@
       <h2>Pairing</h2>
       <div id="pairing"></div>
     </section>
+
+    <section id="tab-settings" hidden>
+      <h2>Settings</h2>
+      <div id="settings" class="settings"></div>
+    </section>
   </main>
 
+  <input type="file" id="wallpaper-file" accept="image/*" hidden>
+  <input type="file" id="theme-file" accept=".json,application/json" hidden>
   <div id="toast" class="toast" hidden></div>
 </body>
 </html>

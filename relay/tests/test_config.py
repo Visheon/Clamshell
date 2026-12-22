@@ -53,7 +53,8 @@ class ParseTests(unittest.TestCase):
         msg = deck.for_3ds()
         self.assertEqual(msg["t"], "deck")
         self.assertEqual(msg["pages"][0]["buttons"][0],
-                         {"slot": 0, "label": "Spotify", "kind": "launch"})
+                         {"slot": 0, "label": "Spotify", "kind": "launch",
+                          "icon": "music", "color": "#5BD17A"})
         self.assertNotIn("spotify:", json.dumps(msg))  # the target stays on the PC
 
     def test_find_by_id(self):

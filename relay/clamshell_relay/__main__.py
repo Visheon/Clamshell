@@ -13,7 +13,7 @@ import anthropic
 from pathlib import Path
 
 from . import VERSION
-from . import actionlog, audio, config, media, stats, voice, weather
+from . import actionlog, audio, config, media, stats, theme, voice, weather
 from .actions import Actions
 from .apikey import forget_key, load_key, save_key
 from .claude import DEFAULT_MODEL, ClaudeChat
@@ -41,11 +41,13 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
     transcriber = voice.Transcriber(whisper_model) if whisper_model else None
     relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions(), log_file, transcriber,
                         stats.Stats(sensors_url), weather.Weather(),
-                        media=media.make_media(), audio=audio.make_audio())
+                        media=media.make_media(), audio=audio.make_audio(),
+                        theme=theme.ThemeFile(theme.default_path()))
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
     webapp = WebApp(relay, web_port)
     web_server = await webapp.start()
+    relay.config_url = webapp.url   # the 3DS's Settings page can open it
     watcher = asyncio.create_task(relay.watch_config())
     # The speech model loads when you hold A; this frees it again after 5 quiet minutes.
     voice_watcher = asyncio.create_task(relay.watch_voice()) if transcriber else None
@@ -64,7 +66,8 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
     if deck.settings.outputs:
         logging.info("The Output button switches between: %s", ", ".join(deck.settings.outputs))
     else:
-        logging.info("No outputs to switch between yet: pick them in the config app's Media tab")
+        logging.info("No outputs to switch between yet: pick them in the config app's Settings (the gear)")
+    logging.info("Theme: %s (change it in the config app's Themes tab)", relay.theme.colors()[0])
     logging.info("Pairing code: %s (type it on the 3DS when it asks)", pairing.code)
     logging.info("Config app: %s (Ctrl+click to open)", webapp.url)
     if open_app:

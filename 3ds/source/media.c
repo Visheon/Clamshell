@@ -1,5 +1,7 @@
 #include "media.h"
+#include "icons.h"
 #include "net.h"
+#include "tile.h"
 #include "ui.h"
 
 #include <stdio.h>    // snprintf
@@ -20,23 +22,29 @@
 #define TEXT_X    180.0f                    // the column right of the art
 #define TEXT_W    (TOP_W - TEXT_X - 16)     // 204 px wide
 
-// Bottom screen layout: the same 3 x 2 grid as a deck page.
-#define HEADER_H    26.0f
-#define GRID_TOP    32.0f
-#define GRID_BOTTOM 210.0f
-#define MARGIN      8.0f
+// Bottom screen layout: the same 3 x 2 grid and bar as a deck page (deck.c).
+#define GRID_TOP    26.0f
+#define GRID_BOTTOM 206.0f
+#define MARGIN      6.0f
 #define GAP         6.0f
-#define FOOTER_Y    216.0f
+#define BAR_Y       210.0f
+#define BAR_H       26.0f
+
+#define GREEN  THEME_RGB(0x5B, 0xD1, 0x7A)
+#define PURPLE THEME_RGB(0xA7, 0x8B, 0xFA)
 
 // The Media page's buttons, in slot order. key is what the relay gets in media_key.
 typedef struct {
     const char *key;
     const char *label;
+    int icon;
+    u32 color;
 } MediaButton;
 
-static const MediaButton BUTTONS[] = {
-    { "previous", "Previous" }, { "play_pause", "Play" }, { "next", "Next" },
-    { "volume_down", "Volume -" }, { "volume_up", "Volume +" }, { "output", "Output" },
+static MediaButton BUTTONS[] = {   // not const: the colours come from the deck message
+    { "previous", "Previous", ICON_PREV, GREEN }, { "play_pause", "Play", ICON_PLAY, GREEN },
+    { "next", "Next", ICON_NEXT, GREEN }, { "volume_down", "Volume -", ICON_VOL_DOWN, PURPLE },
+    { "volume_up", "Volume +", ICON_VOL_UP, PURPLE }, { "output", "Output", ICON_HEADPHONES, PURPLE },
 };
 #define BUTTON_COUNT 6
 
@@ -289,6 +297,13 @@ void media_tap(touchPosition touch)
 
 void media_draw_top(const Theme *th)
 {
+    // A card under everything, so the words and the bar read over any wallpaper
+    // (th->card is see-through there by the theme's "glass" amount).
+    Rect card = { 6, 28, TOP_W - 12, SCREEN_H - 34 };
+    ui_round_rect(card, 6, th->card);
+    if (th->liquid)
+        ui_shine(card, 6, th->shine);
+
     if (!now.have || osGetTime() - now.when > STALE_MS) {
         ui_text("Waiting for the PC...", TOP_W / 2, 100, 0.55f, C2D_AlignCenter, th->text);
         ui_text("Older relays don't send it: update the relay.",
@@ -302,7 +317,7 @@ void media_draw_top(const Theme *th)
         float scale = ART_SHOWN / ART_PIXELS;
         C2D_DrawImageAt(image, ART_X, ART_Y, 0, NULL, scale, scale);
     } else {
-        C2D_DrawRectSolid(ART_X, ART_Y, 0, ART_SHOWN, ART_SHOWN, th->card);
+        C2D_DrawRectSolid(ART_X, ART_Y, 0, ART_SHOWN, ART_SHOWN, th->border);
         ui_text(now.something ? "No album art" : "Nothing playing", ART_X + ART_SHOWN / 2,
                 ART_Y + ART_SHOWN / 2 - 8, 0.45f, C2D_AlignCenter, th->muted);
     }
@@ -354,26 +369,38 @@ void media_draw_top(const Theme *th)
     }
 }
 
+void media_load_colors(json_t *deck_msg)
+{
+    json_t *colors = json_object_get(deck_msg, "media_colors");
+    for (int i = 0; i < BUTTON_COUNT; i++)
+        theme_parse_color(json_string_value(json_object_get(colors, BUTTONS[i].key)), &BUTTONS[i].color);
+}
+
 void media_draw_bottom(const Theme *th)
 {
-    C2D_DrawRectSolid(0, 0, 0, BOTTOM_W, HEADER_H, th->card);
-    C2D_DrawRectSolid(0, HEADER_H, 0, BOTTOM_W, 1, th->border);
-    ui_text("Media", 10, 5, 0.5f, 0, th->text);
+    ui_text("Media", 8, 3, 0.58f, 0, th->text);
     if (now.output[0])
-        ui_text(now.output, BOTTOM_W - 10, 7, 0.42f, C2D_AlignRight, th->muted);
+        ui_text(now.output, BOTTOM_W - 8, 5, 0.42f, C2D_AlignRight, th->muted);
 
     for (int i = 0; i < BUTTON_COUNT; i++) {
-        Rect r = button_rect(i);
-        const char *label = BUTTONS[i].label;
-        if (i == 1 && now.playing)
+        const MediaButton *b = &BUTTONS[i];
+        const char *label = b->label;
+        int icon = b->icon;
+        if (i == 1 && now.playing) {
             label = "Pause";   // the middle button says what a tap will do
-        ui_button(r, label, i == pressed ? th->accent : th->card, i == pressed ? th->bg : th->text);
+            icon = ICON_PAUSE;
+        }
+        tile_draw(th, button_rect(i), icon, b->color, label, i == pressed);
     }
 
-    // Under the buttons: the last result for a few seconds, else a reminder.
+    // The bar: the last result for a few seconds, else a reminder of the keys.
+    Rect bar = { MARGIN, BAR_Y, BOTTOM_W - 2 * MARGIN, BAR_H };
+    ui_round_rect(bar, 8, th->bar);
+    if (th->liquid)
+        ui_shine(bar, 8, th->shine);
     if (toast[0] && osGetTime() - toast_at < TOAST_TIME)
-        ui_text(toast, BOTTOM_W / 2, FOOTER_Y, 0.45f, C2D_AlignCenter, toast_ok ? th->good : th->bad);
+        ui_text(toast, BOTTOM_W / 2, BAR_Y + 6, 0.42f, C2D_AlignCenter, toast_ok ? th->good : th->bad);
     else
-        ui_text("< > skip tracks   L R other panels", BOTTOM_W / 2, FOOTER_Y, 0.4f,
-                C2D_AlignCenter, th->muted);
+        ui_text("< > skip tracks   L R other panels", BOTTOM_W / 2, BAR_Y + 6, 0.42f,
+                C2D_AlignCenter, th->bar_text);
 }

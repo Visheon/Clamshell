@@ -1,12 +1,15 @@
-/* Clamshell config app. The colours are the 3DS's "Default dark" theme (theme.c). */
+/* Clamshell config app. The page itself always uses Clamshell Dark; the 3DS preview
+   uses the theme you pick (app.js sets its colours on the preview). */
 
 :root {
   --bg: #12151c;
   --card: #1b1f29;
   --border: #2a2f3b;
   --text: #e8eaf0;
+  --soft: #c3c9d6;
   --muted: #9aa3b5;
   --accent: #ff8a3d;
+  --side: #0e1014;
   --good: #4ade80;
   --bad: #f87171;
 }
@@ -19,13 +22,17 @@ body {
   color: var(--text);
   font: 15px/1.4 "Segoe UI", system-ui, sans-serif;
 }
-h2 { margin: 0 0 12px; font-size: 22px; }
+h2 { margin: 0 0 4px; font-size: 22px; }
 h3 { margin: 0; font-size: 17px; }
 a { color: var(--accent); }
 code { font-family: Consolas, monospace; font-size: 14px; }
+svg.icon { flex-shrink: 0; }
 .muted { color: var(--muted); }
 .hint { margin: 0; color: var(--muted); font-size: 13px; }
 .error { color: var(--bad); font-size: 13px; }
+.label {
+  font-size: 12px; font-weight: 600; color: var(--soft); text-transform: uppercase; letter-spacing: 0.06em;
+}
 
 /* ---- Buttons and fields ---- */
 
@@ -39,37 +46,52 @@ button.primary:disabled { background: var(--border); color: var(--muted); }
 button.ghost { background: transparent; border: 1px solid var(--border); }
 button.danger { background: transparent; border: 1px solid var(--bad); color: var(--bad); }
 button.danger:disabled { border-color: var(--border); color: var(--muted); }
+button.small { min-height: 32px; padding: 4px 12px; font-size: 13px; }
+button.icon-button {
+  width: 40px; padding: 0; display: flex; align-items: center; justify-content: center;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+}
+button.icon-button.current { border-color: var(--accent); background: #ff8a3d24; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
 
 input, select, textarea {
   width: 100%; font: inherit; color: var(--text);
-  background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
 }
+input[type="color"] { width: 44px; height: 34px; padding: 2px; cursor: pointer; }
+input[type="range"] { padding: 0; accent-color: var(--accent); }
 textarea { min-height: 70px; resize: vertical; }
 input.invalid { border-color: var(--bad); }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
 label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* ---- Header, tabs and messages ---- */
 
 header.top {
-  display: flex; align-items: center; gap: 14px; padding: 12px 24px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 24px;
   background: var(--card); border-bottom: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 600; }
-.logo { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 700; }
+.brand .muted { font-weight: 500; }
+.logo {
+  width: 30px; height: 30px; border-radius: 9px; background: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+}
+.conn { font-size: 13px; font-weight: 600; color: var(--muted); background: #9aa3b51f; border-radius: 16px; padding: 6px 12px; }
+.conn.on { color: #5bd17a; background: #5bd17a1f; }
 .spacer { flex: 1; }
 .dirty { color: var(--accent); font-size: 13px; }
 
-nav.tabs { display: flex; gap: 4px; padding: 12px 24px 0; border-bottom: 1px solid var(--border); }
+nav.tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 24px 0; border-bottom: 1px solid var(--border); }
 nav.tabs button {
   background: transparent; border-radius: 8px 8px 0 0; padding: 8px 14px;
   border-bottom: 2px solid transparent; color: var(--muted);
 }
-nav.tabs button.current { border-bottom-color: var(--accent); color: var(--text); }
+nav.tabs button.current { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 .pill {
   display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 9px;
   background: var(--border); color: var(--text); font-size: 12px; text-align: center;
@@ -82,58 +104,97 @@ nav.tabs button.current { border-bottom-color: var(--accent); color: var(--text)
 .problems { background: #3a1d22; border: 1px solid var(--bad); }
 .problems ul { margin: 6px 0 0; padding-left: 20px; }
 
-main { padding: 20px 24px; }
-section { display: flex; flex-direction: column; gap: 14px; }
+main { padding: 0; }
+main > section { display: flex; flex-direction: column; gap: 14px; padding: 20px 24px; }
+main > section#tab-deck { padding: 0; gap: 0; }
 
-/* ---- Deck ---- */
+/* ---- Deck: page pills ---- */
 
-.page-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.page-tabs button.current { background: var(--accent); color: var(--bg); }
-.page-tabs button.drop { outline: 2px solid var(--accent); }
-.page-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
-.page-bar label { width: 220px; }
-.page-bar label.small { width: 100px; }
+.page-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 24px 0; }
+.page-pill {
+  height: 40px; border-radius: 20px; padding: 0 14px 0 8px; display: flex; align-items: center; gap: 8px;
+  font-weight: 600; background: var(--card); border: 1px solid var(--border);
+}
+.page-pill .chip { width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+.page-pill .count { font-size: 12px; color: var(--muted); font-weight: 500; }
+.page-pill.drop { outline: 2px solid var(--accent); }
+.add-page { height: 40px; border-radius: 20px; border: 1.5px dashed #3a3f4b; background: transparent; color: var(--soft); }
 
-.deck-layout { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
-.deck-layout > div:first-child { display: flex; flex-direction: column; gap: 10px; }
+.deck-layout { display: flex; flex-wrap: wrap; }
+.preview {
+  flex: 999 1 560px; min-width: 0; padding: 28px 24px; display: flex; flex-direction: column;
+  align-items: center; gap: 14px;
+}
+.preview .hint { max-width: 560px; text-align: center; }
 
-/* The preview of the 3DS bottom screen: 4:3, with every slot placed in percent. */
+/* The two screens, drawn at 1.25 x the 3DS's pixels. Everything inside is placed in
+   3DS pixels (see app.js), so the preview matches deck.c. */
+.console {
+  background: #23262e; border-radius: 26px; padding: 16px 16px 20px;
+  display: flex; flex-direction: column; align-items: center; gap: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
 .screen {
-  position: relative; width: 560px; max-width: 100%; aspect-ratio: 4 / 3;
-  background: var(--bg); border: 10px solid #000; border-radius: 14px; overflow: hidden;
+  position: relative; overflow: hidden; border: 8px solid #0b0d11; border-radius: 8px; box-sizing: content-box;
+  background: var(--t-bg); color: var(--t-text); font-size: 11px;
 }
-.screen .bar {
-  position: absolute; left: 0; right: 0; top: 0; height: 10.8%; padding-left: 3%;
-  display: flex; align-items: center; gap: 8px; font-size: 13px;
-  background: var(--card); border-bottom: 1px solid var(--border);
+.top-screen { width: 500px; height: 300px; }
+.bottom-screen { width: 400px; height: 300px; }
+.hinge { width: 440px; height: 10px; border-radius: 5px; background: #1a1d24; }
+.layer { position: absolute; inset: 0; transform-origin: 0 0; transform: scale(1.25); }
+.top-screen .layer { width: 400px; height: 240px; }
+.bottom-screen .layer { width: 320px; height: 240px; }
+.wall { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shade { position: absolute; inset: 0; background: #000; }
+.abs { position: absolute; display: flex; align-items: center; }
+
+.tile {
+  position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  border-radius: 6px; font-size: 10.5px; font-weight: 600; cursor: pointer; overflow: hidden; text-align: center;
+  padding: 2px; line-height: 1.15;
 }
-.dot { width: 6px; height: 6px; border-radius: 50%; background: #3a4050; }
-.dot.on { background: var(--accent); }
-.slot {
-  position: absolute; display: flex; align-items: center; justify-content: center; text-align: center;
-  padding: 4px; border-radius: 4px; font-size: 14px; cursor: pointer;
-  background: var(--card); border: 1px solid var(--border);
-}
-.slot.empty { background: transparent; border: 1px dashed #3a4050; color: #6b7385; font-size: 22px; }
-.slot.selected { border: 2px solid var(--accent); }
-.slot.drop { outline: 2px solid var(--accent); }
-.slot .tag { position: absolute; top: 3px; left: 6px; font-size: 10px; color: var(--muted); }
-.slot .badges { position: absolute; bottom: 3px; right: 6px; font-size: 10px; color: var(--accent); }
-.screen .footer {
-  position: absolute; left: 0; right: 0; top: 89%; text-align: center;
-  font-size: 11px; color: var(--muted); white-space: pre;
-}
+.tile .badge { width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; }
+.tile .strip { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
+.tile.empty { border: 1px dashed var(--t-line); background: transparent; color: var(--t-muted); font-size: 18px; }
+.tile.selected { outline: 2px solid #ffffff; outline-offset: 1px; }
+.tile.drop { outline: 2px dashed #ffffff; }
+.bar-pill { position: absolute; height: 20px; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 0 6px; }
 
 .inspector {
-  flex: 1 1 320px; display: flex; flex-direction: column; gap: 12px;
-  background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+  flex: 1 1 340px; max-width: 420px; padding: 20px 22px 28px; border-left: 1px solid var(--border);
+  background: var(--side); display: flex; flex-direction: column; gap: 18px;
 }
+.inspector .head { display: flex; align-items: center; gap: 12px; }
+.inspector .head .chip { width: 40px; height: 40px; border-radius: 11px; display: flex; align-items: center; justify-content: center; }
+.inspector .head .crumb { font-size: 12px; color: var(--muted); }
+.inspector .head .title { font-size: 18px; font-weight: 700; }
+.field { display: flex; flex-direction: column; gap: 8px; }
+.icon-picker { display: flex; flex-direction: column; gap: 8px; }
+.icon-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+.icon-group { display: flex; flex-direction: column; gap: 5px; }
+.icon-group-name { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.icon-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; }
+.icon-grid button {
+  aspect-ratio: 1; min-height: 0; padding: 0; border-radius: 8px; display: flex; align-items: center; justify-content: center;
+  background: var(--card); border: 1px solid var(--border);
+}
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.swatch { width: 30px; height: 30px; min-height: 0; border-radius: 50%; padding: 0; border: 2px solid transparent; }
+.swatch.own { position: relative; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  background: conic-gradient(#f87171, #facc15, #5bd17a, #22d3ee, #4c9aff, #a78bfa, #f472b6, #f87171); color: #fff; font-weight: 700; }
+.swatch.own input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; padding: 0; border: 0; }
+.swatch.current { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+.chosen { border: 1px solid var(--accent) !important; background: #ff8a3d24 !important; color: var(--text) !important; }
 
-/* ---- Keys, Claude and pairing ---- */
+/* ---- Forms: keys, top screen, Claude, pairing, settings ---- */
 
-.form { display: flex; flex-direction: column; gap: 16px; max-width: 690px; }
-.form > div { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.form { display: flex; flex-direction: column; gap: 16px; max-width: 760px; }
+.form > div, .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.card { display: flex; flex-direction: column; gap: 12px; }
 .key { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 12px; padding: 4px 0; }
+.panel-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+.panel-row:first-of-type { border-top: 0; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices button { background: var(--bg); border: 1px solid var(--border); }
 
 #pairing { display: flex; flex-direction: column; gap: 16px; max-width: 690px; }
 #pairing > div {
@@ -147,8 +208,37 @@ section { display: flex; flex-direction: column; gap: 14px; }
 .online-dot.on { background: var(--good); }
 .grow { flex: 1; min-width: 0; }
 
+.settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; align-items: start; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; }
+.theme-card {
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; text-align: left;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; font-size: 13px;
+}
+.theme-card { position: relative; }
+.card-delete {
+  position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; display: flex;
+  align-items: center; justify-content: center; background: #0b0d11cc; color: var(--text); font-size: 15px; line-height: 1;
+}
+.card-delete:hover, .card-delete:focus { background: var(--bad); color: #fff; outline: none; }
+.theme-card .sample { height: 54px; border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.theme-card .sample span { display: block; height: 8px; border-radius: 3px; }
+.colour-row { display: grid; grid-template-columns: 120px 44px 1fr; align-items: center; gap: 10px; font-size: 14px; }
+.palette { display: flex; gap: 6px; }
+.palette span { width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--border); }
+
 .toast {
   position: fixed; right: 24px; bottom: 24px; max-width: 420px; padding: 12px 16px; border-radius: 10px;
   background: var(--card); border: 1px solid var(--good); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 .toast.bad { border-color: var(--bad); }
+.console.still .screen { pointer-events: none; }
+
+/* Side by side, the 3DS preview stays in view while the options beside it scroll
+   (Deck, Themes and Wallpaper). */
+@media (min-width: 960px) {
+  .preview { position: sticky; top: 0; align-self: flex-start; max-height: 100vh; }
+}
+
+/* The Media page's button colours (Top screen tab). */
+.media-colour { grid-template-columns: 1fr 44px 170px; }
+.media-chip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid; border-radius: 8px; }

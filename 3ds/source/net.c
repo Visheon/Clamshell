@@ -26,7 +26,7 @@
 #define SOC_BUFFER_SIZE 0x100000 // 1 MB handed to the socket service (must be 4 KB aligned)
 #define RX_SIZE 16384 // big enough for a long Claude reply on one line
 #define TX_SIZE 131072 // bytes waiting to go out: about 4 seconds of voice
-#define MAX_PAYLOAD 65536 // most raw bytes the relay may send after one line (album art is 32 KB)
+#define MAX_PAYLOAD 262144 // most raw bytes the relay may send after one line (the wallpaper is 188 KB)
 
 // ---- State, all private to this file ("static") ----
 static u32 *soc_buffer;

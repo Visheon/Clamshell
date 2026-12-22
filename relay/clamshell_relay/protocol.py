@@ -4,8 +4,8 @@ Every message is one JSON object on one line, ending in "\n".
 Every object has a "t" field that says what kind of message it is.
 Two exceptions carry raw bytes straight after their line, before the next line starts:
 a {"t": "voice_data", "bytes": N} line from the 3DS is followed by N bytes of audio
-(16-bit mono samples), and a {"t": "media_art", "bytes": N, ...} line from the relay
-by N bytes of album art (RGB565 pixels).
+(16-bit mono samples), and a {"t": "media_art", "bytes": N, ...} or
+{"t": "wallpaper", "bytes": N, ...} line from the relay by N bytes of pixels (RGB565).
 """
 
 import json

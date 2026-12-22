@@ -27,3 +27,22 @@ void  ui_button(Rect r, const char *label, u32 fill, u32 text_color);
 
 // True if the stylus position is inside the rectangle.
 bool  ui_hit(Rect r, touchPosition touch);
+
+// A filled rectangle with rounded corners. Made of pieces that never overlap, so a
+// see-through colour comes out even all over.
+void  ui_round_rect(Rect r, float radius, u32 color);
+
+// A rounded box with a 1 px outline: the outline colour, then the fill inside it.
+// Both colours should be solid (alpha 255).
+void  ui_round_box(Rect r, float radius, u32 fill, u32 line);
+
+// Part of a ring around (cx, cy), from the top going clockwise. frac 1 = all the way round.
+// Liquid Glass: a light edge (bright along the top) and a soft sheen over a card
+// that is already drawn. shine is the light's colour, usually white.
+void  ui_shine(Rect r, float radius, u32 shine);
+
+// Liquid Glass's background: bg fading to bg2 from top to bottom, with two soft
+// glows (glow1 top left, glow2 bottom right). w x h is the screen.
+void  ui_liquid_bg(float w, float h, u32 bg, u32 bg2, u32 glow1, u32 glow2);
+
+void  ui_ring(float cx, float cy, float outer, float inner, float frac, u32 color);

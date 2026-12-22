@@ -6,7 +6,12 @@ and app.js) reads and saves config.json through a few JSON addresses:
     GET  /api/config          the whole config.json, its version and what the editor needs
     PUT  /api/config          save a new config.json (checked first, pushed to every 3DS)
     GET  /api/status          pairing code, paired consoles, which are online, config version
-    GET  /api/outputs         the PC's sound outputs, for the Media tab
+    GET  /api/outputs         the PC's sound outputs, for Settings > Media and sound
+    GET  /api/theme           theme.json, the ready-made themes and the wallpaper's colours
+    PUT  /api/theme           save a new theme.json (checked first, sent to every 3DS)
+    PUT  /api/wallpaper       a picture file as the new wallpaper
+    DELETE /api/wallpaper     no wallpaper
+    GET  /wallpaper.png       the wallpaper as the 3DS shows it, for the preview
     POST /api/pairing/code    make a new pairing code
     POST /api/pairing/forget  unpair one 3DS
 
@@ -25,7 +30,9 @@ from pathlib import Path
 
 from . import VERSION
 from .actions import MEDIA_KEYS, NAMED_KEYS, TYPES, VOLUME_KEYS, ActionError
-from .config import BUILT_IN, GRIDS, KEYS, MAX_LABEL, MAX_OUTPUTS, MAX_PAGES, problems
+from .config import (BUILT_IN, COLORS, GRIDS, ICON_GROUPS, ICONS, KEYS, MAX_LABEL, MAX_OUTPUTS, MAX_PAGES,
+                     MEDIA_BUTTONS, PANELS, problems)
+from . import theme as themes
 
 log = logging.getLogger("webapp")
 
@@ -34,6 +41,7 @@ WEB_DIR = Path(__file__).parent / "web"
 MAX_HEADER_LINE = 8 * 1024    # longest request line or header we read
 MAX_HEADERS = 50
 MAX_BODY = 256 * 1024         # a big config.json is about 20 KB
+MAX_PICTURE = themes.MAX_PICTURE   # a wallpaper photo can be a few MB
 REQUEST_TIMEOUT = 10.0        # seconds a browser gets to send its whole request
 
 # The only files the page is made of. Anything else is a 404, so a path like
@@ -101,10 +109,11 @@ async def read_request(reader: asyncio.StreamReader) -> Request:
         length = int(headers.get("content-length", "0"))
     except ValueError:
         raise HttpError(400, "bad Content-Length")
-    if not 0 <= length <= MAX_BODY:
+    path = target.split("?")[0]
+    if not 0 <= length <= (MAX_PICTURE if path == "/api/wallpaper" else MAX_BODY):
         raise HttpError(413, "too big")
     body = await reader.readexactly(length) if length else b""
-    return Request(method, target.split("?")[0], headers, body)
+    return Request(method, path, headers, body)
 
 
 def response(status: int, body: bytes, content_type: str) -> bytes:
@@ -185,6 +194,21 @@ class WebApp:
             return json_response(200, self.status())
         if where == ("GET", "/api/outputs"):
             return json_response(200, await self.outputs())
+        if where == ("GET", "/api/theme"):
+            return json_response(200, self.get_theme())
+        if where == ("PUT", "/api/theme"):
+            return await self.put_theme(request.json())
+        if where == ("PUT", "/api/wallpaper"):
+            return await self.put_wallpaper(request)
+        if where == ("DELETE", "/api/wallpaper"):
+            await asyncio.to_thread(self.theme().remove_wallpaper)
+            await self.relay.push_theme_to_all()
+            return json_response(200, self.get_theme())
+        if where == ("GET", "/wallpaper.png"):
+            path = self.theme().wall_path
+            if not path.exists():
+                raise HttpError(404, "no wallpaper")
+            return response(200, path.read_bytes(), "image/png")
         if where == ("POST", "/api/pairing/code"):
             self.relay.pairing.new_code()
             log.info("new pairing code from the config app: %s", self.relay.pairing.code)
@@ -216,10 +240,55 @@ class WebApp:
         log.info("config.json saved from the config app, deck sent to the 3DS")
         return json_response(200, {"version": version})
 
+    # ---- Theme and wallpaper ----
+
+    def theme(self):
+        if self.relay.theme is None:
+            raise HttpError(404, "themes are off")
+        return self.relay.theme
+
+    def get_theme(self) -> dict:
+        theme = self.theme()
+        data, version = theme.read()
+        name, colors = theme.colors()
+        return {"theme": data, "version": version, "name": name, "colors": colors,
+                "presets": themes.PRESETS, "choices": theme.choices(),
+                "wallpaper": theme.wall_id, "palette": theme.palette,
+                "wallpaper_colors": themes.colors_from_palette(theme.palette) if theme.palette else None}
+
+    async def put_theme(self, data) -> bytes:
+        """Check a whole new theme.json, save it and send the new look to every 3DS."""
+        theme = self.theme()
+        if not isinstance(data, dict) or not isinstance(data.get("theme"), dict):
+            raise HttpError(400, "send {\"theme\": {...}, \"version\": \"...\"}")
+        if data.get("version") != theme.version():
+            return json_response(409, {"error": "theme.json changed on the PC since you opened it"})
+        found = themes.problems(data["theme"])
+        if found:
+            return json_response(400, {"error": "not saved", "problems": found})
+        await asyncio.to_thread(theme.save, data["theme"])
+        await self.relay.push_theme_to_all()
+        log.info("theme.json saved from the config app, sent to the 3DS")
+        return json_response(200, self.get_theme())
+
+    async def put_wallpaper(self, request: Request) -> bytes:
+        """A picture file from the page becomes the wallpaper (cut to 400 x 240)."""
+        theme = self.theme()
+        if not request.headers.get("content-type", "").startswith("image/"):
+            raise HttpError(415, "send a picture")
+        try:
+            # Decoding a big photo takes a moment: keep it off the event loop.
+            await asyncio.to_thread(theme.set_wallpaper, request.body)
+        except themes.ThemeError as e:
+            raise HttpError(400, str(e))
+        await self.relay.push_theme_to_all()
+        log.info("new wallpaper from the config app, sent to the 3DS")
+        return json_response(200, self.get_theme())
+
     # ---- Sound outputs ----
 
     async def outputs(self) -> dict:
-        """The outputs plugged in now, and which one plays, for the Media tab's tick boxes."""
+        """The outputs plugged in now, and which one plays, for the tick boxes in Settings."""
         audio = self.relay.audio
         if audio is None:
             return {"outputs": [], "error": "Output switching is off on this PC: run "
@@ -245,6 +314,7 @@ class WebApp:
             "code": pairing.code,
             "locked": locked,   # seconds until pairing works again after 5 wrong codes
             "version": self.relay.config.version(),
+            "theme_version": self.relay.theme.version() if self.relay.theme else "",
             "devices": [{"id": d["id"], "name": d.get("name", "?"), "paired_at": d.get("paired_at", 0),
                          "online": d["id"] in online} for d in pairing.devices],
         }
@@ -270,4 +340,14 @@ OPTIONS = {
     "keys": list(KEYS),
     "built_in": BUILT_IN,
     "max_outputs": MAX_OUTPUTS,
+    "icons": list(ICONS),
+    "icon_groups": {group: list(names) for group, names in ICON_GROUPS.items()},
+    "colors": COLORS,
+    "panels": list(PANELS),
+    "media_buttons": MEDIA_BUTTONS,
+    "tiles": list(themes.TILES),
+    "status_styles": list(themes.STATUS_STYLES),
+    "glass": list(themes.GLASS_STEPS),
+    "max_darken": themes.MAX_DARKEN,
+    "max_saved": themes.MAX_SAVED,
 }
