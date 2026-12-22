@@ -144,7 +144,7 @@ void confirm_draw(const Theme *th)
     C2D_DrawRectSolid(12, 154, 0, full, 4, th->border);
     C2D_DrawRectSolid(12, 154, 0, full * left / lasts_ms, 4, th->accent);
 
-    ui_button(BTN_RUN, "A  Run", th->accent, th->bg);
+    ui_button(BTN_RUN, "A  Run", th->accent, th->on_accent);
     ui_button(BTN_CANCEL, "B  Cancel", th->border, th->text);
 
     char note[48];
