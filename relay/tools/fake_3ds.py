@@ -32,6 +32,7 @@ from clamshell_relay.protocol import DISCOVERY_PORT, DISCOVERY_REQUEST, TCP_PORT
 
 TOKEN_FILE = Path(__file__).resolve().parent / "fake_3ds_token.txt"
 ART_FILE = Path(__file__).resolve().parent / "fake_3ds_art.png"
+WALLPAPER_FILE = Path(__file__).resolve().parent / "fake_3ds_wallpaper.png"
 
 
 def discover(timeout=2.0):
@@ -70,26 +71,27 @@ class Link:
             sys.exit("The relay closed the connection.")
         msg = json.loads(line)
         print("<-", msg)
-        if msg["t"] == "media_art":
+        if msg["t"] in ("media_art", "wallpaper"):
             # The pixels come straight after the line, like voice_data the other way.
-            save_art(self.file.read(msg["bytes"]), msg["w"], msg["h"])
+            where = ART_FILE if msg["t"] == "media_art" else WALLPAPER_FILE
+            save_art(self.file.read(msg["bytes"]), msg["w"], msg["h"], where)
         return msg
 
 
-def save_art(pixels, width, height):
-    """Turn the RGB565 album art back into a PNG, so you can see what the 3DS would draw."""
+def save_art(pixels, width, height, where):
+    """Turn RGB565 pixels (album art or the wallpaper) back into a PNG, to see what the 3DS would draw."""
     try:
         import numpy as np
         from PIL import Image
     except ImportError:
-        print(f"   got {len(pixels)} bytes of album art (install Pillow to save it)")
+        print(f"   got {len(pixels)} bytes of pixels (install Pillow to save them)")
         return
     packed = np.frombuffer(pixels, dtype="<u2").reshape(height, width).astype(np.uint32)
     red = (packed >> 11 & 0x1F) * 255 // 31
     green = (packed >> 5 & 0x3F) * 255 // 63
     blue = (packed & 0x1F) * 255 // 31
-    Image.fromarray(np.dstack([red, green, blue]).astype(np.uint8)).save(ART_FILE)
-    print(f"   album art saved in {ART_FILE.name}")
+    Image.fromarray(np.dstack([red, green, blue]).astype(np.uint8)).save(where)
+    print(f"   pixels saved in {where.name}")
 
     
 def answer_confirm(link, msg):
@@ -165,6 +167,9 @@ def main():
     parser.add_argument("--watch", type=float, metavar="SECONDS", help="print decks the relay sends")
     parser.add_argument("--media", type=float, metavar="SECONDS", help="watch what's playing for a while")
     parser.add_argument("--media-key", metavar="KEY", help="tap a Media page button, e.g. play_pause")
+    parser.add_argument("--setting", choices=["theme", "tiles", "status"],
+                        help="the 3DS Settings page: go to the next theme, tile style or Status style")
+    parser.add_argument("--open-config", action="store_true", help="open the config app on the PC")
     args = parser.parse_args()
 
     if args.host:
@@ -210,6 +215,14 @@ def main():
     elif args.media_key:
         link.send({"t": "media_key", "key": args.media_key})
         while link.recv()["t"] != "media_result":
+            pass
+    elif args.setting:
+        link.send({"t": "setting_next", "name": args.setting})
+        while link.recv()["t"] != "theme":
+            pass
+    elif args.open_config:
+        link.send({"t": "open_config"})
+        while link.recv()["t"] != "setting_result":
             pass
     elif args.ask or args.say:
         if args.say:

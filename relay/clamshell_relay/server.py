@@ -1,14 +1,16 @@
 """TCP server: one task per connected 3DS, reading lines and answering them.
 
-Most messages are one line of JSON. Voice and album art are the exceptions: a
-"voice_data" line from the 3DS says how many bytes of raw audio follow it, and a
-"media_art" line to the 3DS how many bytes of pixels. Those bytes come straight
-after the line, with no newline. See read_audio() and send_media().
+Most messages are one line of JSON. Voice, album art and the wallpaper are the
+exceptions: a "voice_data" line from the 3DS says how many bytes of raw audio
+follow it, and a "media_art" or "wallpaper" line to the 3DS how many bytes of
+pixels. Those bytes come straight after the line, with no newline. See
+read_audio(), send_media() and send_theme().
 """
 
 import asyncio
 import hashlib
 import logging
+import webbrowser
 
 from . import VERSION
 from .actions import ActionError
@@ -18,6 +20,7 @@ from .config import Settings
 from .media import ART_SIZE, art_rgb565
 from .pairing import PairingError
 from .protocol import MAX_AUDIO_CHUNK, MAX_LINE, TCP_PORT, decode, encode
+from .theme import WALL_H, WALL_W
 from .voice import IDLE_UNLOAD, MAX_SECONDS, MIN_SECONDS, VoiceError, hint_from_labels
 from .weather import WeatherError
 
@@ -37,6 +40,7 @@ STATS_EVERY = 1.5        # seconds between PC stats updates while the Status pan
 MEDIA_EVERY = 1.0        # seconds between "what's playing" updates while the Media panel is showing
 MEDIA_SETTLE = 0.3       # after a Media page press, wait this long for the player to catch up
 ART_TRIES = 3            # readings of a new song in which we look for its album art
+SETTINGS_3DS = ("theme", "tiles", "status")   # what the 3DS's Settings page can change
 
 # The buttons of the Media page on the 3DS, and the action each one runs. The
 # 3DS only ever sends one of these names, so this list is the whole allowlist.
@@ -68,6 +72,7 @@ class Client:
         self.wants_stats = False # True while the 3DS shows the Status panel
         self.wants_media = False # True while the 3DS shows the Media panel
         self.art_sent = ""       # id of the album art this 3DS has, "" for none
+        self.wallpaper_sent = "" # id of the wallpaper this 3DS has, "" for none
         self.send_lock = asyncio.Lock()
 
     async def send(self, msg: dict, data: bytes = b""):
@@ -81,7 +86,7 @@ class Client:
 
 class RelayServer:
     def __init__(self, pc_name: str, pairing, chat=None, config=None, actions=None, action_log=None,
-                 voice=None, stats=None, weather=None, media=None, audio=None):
+                 voice=None, stats=None, weather=None, media=None, audio=None, theme=None):
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
@@ -95,6 +100,9 @@ class RelayServer:
         self.weather = weather   # a Weather (weather.py), or None to leave get_weather out
         self.media = media       # a WindowsMedia (media.py), or None: no song on the Media panel
         self.audio = audio       # a WindowsAudio (audio.py), or None: no output switching
+        self.theme = theme       # a ThemeFile (theme.py), or None: the 3DS keeps its built-in look
+        self.config_url = ""     # the config app's address, opened by the 3DS's Settings page
+        self.open_url = webbrowser.open   # swapped in the tests, so no browser pops up
         self.media_lock = asyncio.Lock()   # one reading at a time
         self.media_wake = asyncio.Event()  # set to send a Media update now, not in a second
         self.media_failed = False          # stops a broken player filling the log every second
@@ -196,6 +204,10 @@ class RelayServer:
             await self.media_watch(client, msg.get("on") is True)
         elif kind == "media_key":
             await self.media_key(client, msg.get("key"))
+        elif kind == "open_config":
+            await self.open_config(client)
+        elif kind == "setting_next":
+            await self.setting_next(client, msg.get("name"))
         else:
             log.warning("%s sent unknown message type %r", client.addr, kind)
 
@@ -207,6 +219,8 @@ class RelayServer:
                            "chat": self.chat is not None})
         if self.config:
             await client.send(self.config.deck.for_3ds())
+        client.wallpaper_sent = ""   # a fresh connection: the 3DS may have no picture
+        await self.send_theme(client)
 
     async def pair(self, client: Client, code):
         try:
@@ -732,8 +746,61 @@ class RelayServer:
         self.histories.pop(device, None)   # its chat goes too
 
     async def watch_config(self, every: float = CONFIG_CHECK_EVERY):
-        """Runs forever: when you save config.json, load it and update every 3DS."""
+        """Runs forever: when you save config.json or theme.json, load it and update every 3DS."""
         while True:
             await asyncio.sleep(every)
             if self.config.reload_if_changed():
                 await self.push_deck_to_all()
+            if self.theme and self.theme.reload_if_changed():
+                await self.push_theme_to_all()
+
+    # ---- Theme, wallpaper and the 3DS's Settings page ----
+
+    async def send_theme(self, client: Client):
+        """Send the theme to one 3DS, with the wallpaper's pixels first if it lacks them."""
+        if self.theme is None:
+            return
+        msg = self.theme.for_3ds()
+        if msg["wallpaper"] and client.wallpaper_sent != msg["wallpaper"]:
+            # Like album art: the picture goes before the message that names it,
+            # its bytes straight after its line.
+            header = {"t": "wallpaper", "id": msg["wallpaper"], "w": WALL_W, "h": WALL_H,
+                      "bytes": len(self.theme.wall_pixels)}
+            try:
+                await client.send(header, self.theme.wall_pixels)
+                client.wallpaper_sent = msg["wallpaper"]
+            except (ConnectionError, RuntimeError):
+                return   # this 3DS just left
+        await self.send_quietly(client, msg)
+
+    async def push_theme_to_all(self):
+        """Send the theme to every paired 3DS, e.g. after it was changed in the config app."""
+        for client in list(self.clients):
+            if client.device is not None:
+                await self.send_theme(client)
+
+    async def open_config(self, client: Client):
+        """The 3DS's Settings page asked for the config app: open it in the PC's browser."""
+        if not self.config_url:
+            await client.send({"t": "setting_result", "ok": False, "text": "The config app is off."})
+            return
+        try:
+            await asyncio.to_thread(self.open_url, self.config_url)
+        except Exception:
+            log.exception("couldn't open the browser")
+            await client.send({"t": "setting_result", "ok": False, "text": "Couldn't open the browser."})
+            return
+        log.info("%s opened the config app on the PC", client.addr)
+        await client.send({"t": "setting_result", "ok": True, "text": "Opened on the PC"})
+
+    async def setting_next(self, client: Client, name):
+        """The 3DS's Settings page: next theme, tile style or Status style, for every 3DS."""
+        if self.theme is None or name not in SETTINGS_3DS:
+            return
+        try:
+            shown = await asyncio.to_thread(self.theme.step, name)
+        except OSError as e:
+            await client.send({"t": "setting_result", "ok": False, "text": f"Not saved: {e.strerror}"})
+            return
+        log.info("%s changed %s to %s", client.addr, name, shown)
+        await self.push_theme_to_all()
