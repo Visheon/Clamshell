@@ -7,7 +7,7 @@
 
 #define TEXT_SIZE  0.5f     // about 15 px tall
 #define LINE_H     16.0f
-#define AREA_X     12.0f
+#define AREA_X     14.0f
 #define AREA_Y     34.0f    // below the header bar
 #define WRAP_W     (TOP_W - 2 * AREA_X - 8)   // leave room for the scroll bar
 #define VISIBLE    ((int)((SCREEN_H - AREA_Y - 4) / LINE_H))
@@ -248,6 +248,13 @@ void chat_scroll(int delta)
 
 void chat_draw(const Theme *theme)
 {
+    // A card under the chat, so it reads over any wallpaper (theme->card is see-through
+    // there by the theme's "glass" amount).
+    Rect card = { 6, 28, TOP_W - 12, SCREEN_H - 34 };
+    ui_round_rect(card, 6, theme->card);
+    if (theme->liquid)
+        ui_shine(card, 6, theme->shine);
+
     if (line_count == 0 && !waiting) {
         ui_text("Ask Claude anything.", TOP_W / 2, 100, 0.6f, C2D_AlignCenter, theme->text);
         ui_text("Hold A and talk, or press Y to type.", TOP_W / 2, 126, 0.5f, C2D_AlignCenter, theme->muted);
@@ -283,7 +290,7 @@ void chat_draw(const Theme *theme)
         float track_h = SCREEN_H - AREA_Y - 8;
         float bar_h = track_h * VISIBLE / total;
         float bar_y = AREA_Y + (track_h - bar_h) * scroll_top / (total - VISIBLE);
-        C2D_DrawRectSolid(TOP_W - 6, AREA_Y, 0, 3, track_h, theme->border);
-        C2D_DrawRectSolid(TOP_W - 6, bar_y, 0, 3, bar_h, theme->muted);
+        C2D_DrawRectSolid(TOP_W - 12, AREA_Y, 0, 3, track_h, theme->border);
+        C2D_DrawRectSolid(TOP_W - 12, bar_y, 0, 3, bar_h, theme->muted);
     }
-}
+}

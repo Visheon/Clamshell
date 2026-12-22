@@ -18,6 +18,10 @@ void media_update(bool connected, bool showing);
 // Called with every message from the relay. Returns true if it was one of ours.
 bool media_handle(const char *type, json_t *msg);
 
+// The Media page's button colours, from the "deck" message's "media_colors" (kept as they
+// are when it has none, as from an older relay).
+void media_load_colors(json_t *deck_msg);
+
 void media_draw_top(const Theme *theme);      // the panel, below the header bar
 void media_draw_bottom(const Theme *theme);   // the Media page: six buttons
 

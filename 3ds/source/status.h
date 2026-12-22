@@ -15,4 +15,6 @@ void status_update(bool connected, bool showing);
 // Called with every message from the relay. Returns true if it was a "stats" message.
 bool status_handle(const char *type, json_t *msg);
 
-void status_draw(const Theme *theme);   // the six tiles, below the header bar
+// The readings below the header bar, in the theme's Status style: six cards,
+// rings for CPU, GPU and memory, or plain lines with a big clock.
+void status_draw(const Theme *theme);
