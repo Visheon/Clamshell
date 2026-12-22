@@ -410,7 +410,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         finally:
             watcher.cancel()
         self.assertEqual(deck["pages"][0]["buttons"], [{"slot": 2, "label": "New one",
-                                                        "kind": "media"}])
+                                                        "kind": "media", "icon": "next",
+                                                        "color": ""}])
 
     # ---- Claude presses buttons ----
     async def ask(self, writer, reader, text):
