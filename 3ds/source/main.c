@@ -1,6 +1,6 @@
-// main.c: Clamshell, pair with the PC, talk or type to Claude, press deck buttons
-// and watch the PC's stats. L and R switch the top screen between panels.
-// X, Y, SELECT and D-pad up / down do what the config app on the PC says.
+// main.c: Clamshell, pair with the PC, talk or type to Claude, press deck buttons,
+// watch the PC's stats and control its music. L and R switch the top screen between
+// panels. X, Y, SELECT and D-pad up / down do what the config app on the PC says.
 #include <3ds.h>       // libctru: system services (graphics setup, input, apt)
 #include <citro2d.h>   // citro2d: 2D drawing on top of the 3DS GPU
 #include <string.h>    // strcmp
@@ -8,6 +8,7 @@
 #include "confirm.h"
 #include "deck.h"
 #include "keyboard.h"
+#include "media.h"
 #include "net.h"
 #include "status.h"
 #include "theme.h"
@@ -18,10 +19,10 @@
 static const Rect BTN_MAIN     = { 20, 60, 280, 70 };  // "Enter code" while pairing
 static const Rect BTN_NEW_CHAT = { 242, 3, 72, 20 };   // small chip in the deck's header
 
-// Top screen panels, in L / R order. Media and Wallpaper join them in later milestones.
-typedef enum { PANEL_STATUS, PANEL_CLAUDE, PANEL_COUNT } Panel;
-static const char *PANEL_TITLES[PANEL_COUNT] = { "PC status", "Claude" };
-static const char *PANEL_TABS[PANEL_COUNT]   = { "Status", "Claude" };
+// Top screen panels, in L / R order. Wallpaper joins them in a later milestone.
+typedef enum { PANEL_STATUS, PANEL_MEDIA, PANEL_CLAUDE, PANEL_COUNT } Panel;
+static const char *PANEL_TITLES[PANEL_COUNT] = { "PC status", "Media", "Claude" };
+static const char *PANEL_TABS[PANEL_COUNT]   = { "Status", "Media", "Claude" };
 
 static Panel panel = PANEL_STATUS;   // the panel on the top screen now
 static unsigned chat_seen;   // chat_changes() when the Claude panel was last on screen
@@ -41,12 +42,14 @@ static void on_apt_event(APT_HookType hook, void *param)
 }
 
 // net.c passes every message it doesn't handle itself to this function.
-// A voice error also stops the mic. Then confirm cards, deck messages, and the rest to the chat.
+// A voice error also stops the mic. Then confirm cards, deck, stats and media messages,
+// and the rest to the chat.
 static void on_net_message(const char *type, json_t *msg)
 {
     if (strcmp(type, "voice_error") == 0)
         voice_stop(false);   // the PC can't take the recording: stop listening
-    if (!confirm_handle(type, msg) && !deck_handle(type, msg) && !status_handle(type, msg))
+    if (!confirm_handle(type, msg) && !deck_handle(type, msg) && !status_handle(type, msg)
+            && !media_handle(type, msg))
         chat_handle(type, msg);
 }
 
@@ -166,6 +169,7 @@ int main(void)
     deck_init();
     confirm_init();
     status_init();
+    media_init();
     voice_init();   // if the mic fails, pressing A says so in the chat
     aptHookCookie cookie;
     aptHook(&cookie, on_apt_event, NULL);
@@ -195,6 +199,7 @@ int main(void)
         confirm_update(state == NET_CONNECTED);
         voice_update(state == NET_CONNECTED);
         status_update(state == NET_CONNECTED, panel == PANEL_STATUS);
+        media_update(state == NET_CONNECTED, panel == PANEL_MEDIA);
 
         // Claude's confirm card needs the conversation beside it, so it brings the Claude panel up.
         if (state == NET_CONNECTED && confirm_active())
@@ -231,15 +236,26 @@ int main(void)
                 panel = PANEL_CLAUDE;
                 if (!voice_start())
                     chat_problem("The microphone didn't start. Try typing instead.");
-            } else if (tapped && ui_hit(BTN_NEW_CHAT, touch))
+            } else if (tapped && panel == PANEL_MEDIA)
+                media_tap(touch);   // the Media page is on the bottom screen
+            else if (tapped && ui_hit(BTN_NEW_CHAT, touch))
                 chat_clear();
             else if (tapped)
                 deck_tap(touch);
             run_key_jobs(down);
-            if (down & KEY_DLEFT)
-                deck_turn_page(-1);
-            if (down & KEY_DRIGHT)
-                deck_turn_page(1);
+            // D-pad left and right: skip tracks on the Media page, else turn deck pages.
+            if (down & KEY_DLEFT) {
+                if (panel == PANEL_MEDIA)
+                    media_key("previous");
+                else
+                    deck_turn_page(-1);
+            }
+            if (down & KEY_DRIGHT) {
+                if (panel == PANEL_MEDIA)
+                    media_key("next");
+                else
+                    deck_turn_page(1);
+            }
             if (down & KEY_L)
                 turn_panel(-1);
             if (down & KEY_R)
@@ -264,6 +280,8 @@ int main(void)
             draw_header(&theme);
             if (panel == PANEL_STATUS)
                 status_draw(&theme);
+            else if (panel == PANEL_MEDIA)
+                media_draw_top(&theme);
             else
                 chat_draw(&theme);
         } else if (state == NET_NEED_PAIR) {
@@ -279,6 +297,8 @@ int main(void)
             voice_draw(&theme);
         } else if (state == NET_CONNECTED && confirm_active()) {
             confirm_draw(&theme);
+        } else if (state == NET_CONNECTED && panel == PANEL_MEDIA) {
+            media_draw_bottom(&theme);   // the Media page goes with the Media panel
         } else if (state == NET_CONNECTED) {
             deck_draw(&theme);
             C2D_DrawRectSolid(BTN_NEW_CHAT.x, BTN_NEW_CHAT.y, 0, BTN_NEW_CHAT.w, BTN_NEW_CHAT.h, theme.border);
@@ -297,6 +317,7 @@ int main(void)
     // 3. Clean up in reverse order of setup.
     aptUnhook(&cookie);
     voice_exit();
+    media_exit();
     if (net_ok)
         net_exit();
     ui_exit();

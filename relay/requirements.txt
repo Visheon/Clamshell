@@ -3,3 +3,8 @@ keyring>=25
 faster-whisper>=1.2,<2
 numpy>=1.24
 psutil>=7
+pillow>=11
+# Windows only: sound outputs (pycaw) and what's playing (winrt). pip skips them elsewhere.
+pycaw>=20251023; sys_platform == "win32"
+winrt-Windows.Media.Control>=3.2; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=3.2; sys_platform == "win32"

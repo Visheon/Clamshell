@@ -13,7 +13,9 @@ The PC side of Clamshell. Needs Python 3.12 or newer.
   `py tools/fake_3ds.py --say hello.wav` to send a recording (16-bit mono WAV) as voice, or
   `py tools/fake_3ds.py --stats 10` to print the Status panel's numbers for 10 seconds,
   `py tools/fake_3ds.py --key x` to press X, or `py tools/fake_3ds.py --watch 60` to print every
-  deck the relay sends for a minute (save in the config app and watch it arrive).
+  deck the relay sends for a minute (save in the config app and watch it arrive),
+  `py tools/fake_3ds.py --media 10` to print what's playing (and save its album art), or
+  `py tools/fake_3ds.py --media-key output` to tap the Media page's Output button.
 - Unit tests: `py -m unittest discover -v tests`, or the task "relay: test".
 - Other options: `--model`, `--whisper-model`, `--no-voice`, `--sensors-url`, `--no-sensors`,
   `--web-port`, `--open`, `--forget-key`, `--unpair-all`
@@ -31,6 +33,7 @@ Open http://localhost:47880 in a browser while the relay runs. It edits `config.
   Drag a button onto another slot to swap them, or onto a page tab to move it to that page.
   The screen is drawn to the 3DS's own sizes, so it looks like the bottom screen.
 - **3DS keys:** give X, Y, SELECT, D-pad up or D-pad down a job (see below).
+- **Media:** tick the sound outputs the Output button switches between (see the end of this file).
 - **Claude and web:** home town, units, and whether Claude may search the web.
 - **Pairing:** the pairing code, a button for a new one, and every paired 3DS (green when
   connected) with an Unpair button. An unpaired 3DS is disconnected at once.
@@ -175,3 +178,37 @@ Claude searches the web; ask "what's the weather" or "weather in Paris this week
   so; turn it on there, or set `"web": false`.
 - On the wire: `chat_status` can now be `{state: "working", text: "Searching: ..."}`, `chat_reply`
   can carry `sources: ["bbc.co.uk"]`, and `confirm_request` carries `web: true` after a web search.
+
+## Media panel and outputs
+
+The Media panel (L / R on the 3DS) shows what's playing on the PC: the song, artist, album art,
+how far in it is, the app playing it, and which output the sound goes to. While it shows, the
+bottom screen is the Media page: Previous, Play / Pause, Next, Volume - / +, and Output.
+D-pad left and right skip tracks there too.
+
+- The song comes from the Windows media controls (the box that pops up next to the volume slider),
+  through the [winrt](https://github.com/pywinrt/pywinrt) packages. Spotify, browsers, Media Player and
+  most other players fill those in, so it needs no Spotify account or API key.
+- Album art is shrunk to 128 x 128 pixels on the PC (with [Pillow](https://python-pillow.org)) and
+  sent once per song, as 16-bit RGB565 pixels the 3DS's GPU draws as they are.
+- **Output** moves the sound to the next output in your list. Pick the list in the config app's
+  **Media** tab (2 to 4 outputs, in order), or write it in `config.json` next to `"pages"`:
+
+  ```json
+  "outputs": ["Speakers (Realtek(R) Audio)", "Headphones (USB Audio)"]
+  ```
+
+  A name matches an output with exactly that name, or else the first one that contains it, so
+  `"Headphones"` is enough. Outputs that aren't plugged in are skipped. A deck button can do the
+  same: pick **Switch audio output** as what it does (Claude can press it too, if you let it).
+- Windows has no official way to change the default output, so this uses IPolicyConfig, the
+  interface the Sound settings page itself uses, through [pycaw](https://github.com/AndreMiras/pycaw).
+  It sets the output for music, games and calls at once.
+- Without the Windows packages (`py -m pip install -r requirements.txt`) the relay still runs: the
+  panel says nothing is playing, and Output says switching is off.
+- On the wire: the 3DS sends `media_watch {on}` like `stats_watch`, and `media_key {key}` with one of
+  `previous`, `play_pause`, `next`, `volume_down`, `volume_up`, `output`. The relay answers a key with
+  `media_result {key, ok, text}`, and sends `media {app, title, artist, album, playing, position,
+  duration, art, output, volume, muted}` every second while the panel shows (and 0.3 s after a key).
+  New album art comes first as `media_art {id, w, h, bytes}`, followed straight away by that many
+  bytes of pixels, top row first, 2 bytes each, low byte first.

@@ -12,6 +12,8 @@ const state = {
   page: 0,          // index of the page shown in the Deck tab
   slot: null,       // the selected slot on that page, or null
   status: null,     // the last /api/status answer
+  outputs: null,    // the PC's sound outputs from /api/outputs, null until they arrive
+  outputsError: "", // why there are none, when the relay says
 };
 
 // Buttons added in this visit whose id still follows their label. Typing a label
@@ -86,9 +88,10 @@ const KEY_NAMES = {x: "X", y: "Y", select: "SELECT", up: "D-pad up", down: "D-pa
 const HINT_NAMES = {x: "X", y: "Y", select: "SELECT", up: "Up", down: "Down"};   // shorter, for the hint
 const TYPE_NAMES = {
   launch: "Open an app", website: "Open a website", hotkey: "Press keys",
-  media: "Media key", volume: "Volume", page: "Go to page",
+  media: "Media key", volume: "Volume", audio_output: "Switch audio output", page: "Go to page",
 };
-const TAGS = {launch: "app", website: "web", hotkey: "keys", media: "media", volume: "vol", page: "page"};
+const TAGS = {launch: "app", website: "web", hotkey: "keys", media: "media", volume: "vol",
+              audio_output: "audio", page: "page"};
 
 
 // ---- Loading, saving and changes ----
@@ -118,6 +121,7 @@ async function load() {
   // Fill in what the relay assumes when it's missing, before taking the "saved" copy.
   state.config.pages.forEach((page) => (page.buttons = page.buttons || []));
   state.config.keys = state.config.keys || {y: "type"};
+  state.config.outputs = state.config.outputs || [];
   state.saved = JSON.stringify(state.config);
   state.page = Math.min(state.page, state.config.pages.length - 1);
   state.slot = null;
@@ -450,7 +454,7 @@ function idField(button) {
 function setType(button, type) {
   const defaults = {
     launch: {target: "", args: ""}, website: {url: "https://"}, hotkey: {keys: ""},
-    media: {key: "play_pause"}, volume: {change: "up", step: 6},
+    media: {key: "play_pause"}, volume: {change: "up", step: 6}, audio_output: {},
     page: {page: state.config.pages.find((p) => p !== currentPage())?.id || currentPage().id},
   };
   button.action = {type, ...defaults[type]};
@@ -485,6 +489,12 @@ function actionFields(action) {
               action.change !== "mute" && el("label", {}, "Step (percent)",
                 el("input", {type: "number", min: 2, max: 20, value: action.step ?? 6,
                              oninput: (e) => { action.step = Number(e.target.value); renderSaveBar(); }}))];
+    case "audio_output": {
+      const picked = state.config.outputs;
+      return [el("p", {class: "hint"}, picked.length >= 2
+        ? `Each press moves the sound to the next of: ${picked.join(", ")}. Change them in the Media tab.`
+        : "Pick the outputs to switch between in the Media tab first.")];
+    }
     case "page": {
       const pages = state.config.pages.map((p) => p.id);
       return [choice("page", "Page", pages,
@@ -522,6 +532,51 @@ function renderKeys() {
           [...page.buttons].sort((a, b) => a.slot - b.slot).map((b) =>
             el("option", {value: b.id, selected: keys[key] === b.id}, b.label)))))));
   fill($("key-list"), el("div", {}, ...rows));
+}
+
+
+// ---- Media: the outputs the Output button switches between ----
+
+function renderMedia() {
+  const picked = state.config.outputs;
+  const known = state.outputs || [];
+  // Ticked outputs that aren't plugged in now still show, so they can be unticked.
+  const names = [...known.map((o) => o.name), ...picked.filter((n) => !known.some((o) => o.name === n))];
+  const full = picked.length >= state.options.max_outputs;
+  const rows = names.map((name) => {
+    const output = known.find((o) => o.name === name);
+    const place = picked.indexOf(name);
+    return el("div", {}, el("label", {class: "check"},
+      el("input", {type: "checkbox", checked: place >= 0, disabled: place < 0 && full,
+                   onchange: (e) => toggleOutput(name, e.target.checked)}),
+      place >= 0 ? `${place + 1}. ${name}` : name,
+      output && output.current ? el("span", {class: "pill on"}, "playing now") : null,
+      output ? null : el("span", {class: "muted"}, " (not plugged in)")));
+  });
+  fill($("media-form"),
+    state.outputsError ? el("div", {}, state.outputsError) : null,
+    el("div", {}, el("b", {}, "Outputs to switch between"),
+      el("p", {class: "hint"}, `Tick 2 to ${state.options.max_outputs}, in the order you want them. `,
+         "Each press of Output goes to the next one that is plugged in."),
+      rows.length ? rows : el("p", {class: "hint"}, state.outputs ? "No outputs found." : "Looking for outputs..."),
+      el("button", {class: "ghost", onclick: loadOutputs}, "Look again")),
+  );
+}
+
+function toggleOutput(name, on) {
+  const picked = state.config.outputs;
+  if (on) picked.push(name);
+  else picked.splice(picked.indexOf(name), 1);
+  changed();
+}
+
+// Asks the relay which outputs are plugged in. Windows can take a moment, so it's
+// only done on start-up and when "Look again" is clicked, not every 2 seconds.
+async function loadOutputs() {
+  const {ok, data} = await api("GET", "/api/outputs").catch(() => ({ok: false, data: {}}));
+  state.outputs = ok ? data.outputs : [];
+  state.outputsError = ok ? data.error || "" : "Couldn't ask the relay for the outputs.";
+  render();
 }
 
 
@@ -605,6 +660,7 @@ function render() {
   renderScreen();
   renderInspector();
   renderKeys();
+  renderMedia();
   renderClaude();
   renderPairing();
   renderSaveBar();
@@ -626,5 +682,5 @@ document.addEventListener("keydown", (e) => {
 // Warn before closing the tab with unsaved changes.
 window.addEventListener("beforeunload", (e) => { if (state.config && isDirty()) e.preventDefault(); });
 
-load().then(poll);
+load().then(poll).then(loadOutputs);
 setInterval(poll, 2000);

@@ -20,6 +20,7 @@
   <nav class="tabs">
     <button data-tab="deck" class="current">Deck</button>
     <button data-tab="keys">3DS keys</button>
+    <button data-tab="media">Media</button>
     <button data-tab="claude">Claude and web</button>
     <button data-tab="pairing">Pairing <span id="online" class="pill"></span></button>
   </nav>
@@ -55,6 +56,13 @@
       <div id="key-list" class="form"></div>
       <p class="hint">D-pad up and down scroll the Claude chat while they have no job.
         The Circle Pad always scrolls.</p>
+    </section>
+
+    <section id="tab-media" hidden>
+      <h2>Media</h2>
+      <p class="hint">The 3DS's Media panel shows what's playing on this PC. Its Output button,
+        and any deck button set to "Switch audio output", moves the sound to the next output ticked here.</p>
+      <div id="media-form" class="form"></div>
     </section>
 
     <section id="tab-claude" hidden>

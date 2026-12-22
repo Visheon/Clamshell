@@ -6,6 +6,7 @@ and app.js) reads and saves config.json through a few JSON addresses:
     GET  /api/config          the whole config.json, its version and what the editor needs
     PUT  /api/config          save a new config.json (checked first, pushed to every 3DS)
     GET  /api/status          pairing code, paired consoles, which are online, config version
+    GET  /api/outputs         the PC's sound outputs, for the Media tab
     POST /api/pairing/code    make a new pairing code
     POST /api/pairing/forget  unpair one 3DS
 
@@ -23,8 +24,8 @@ from http import HTTPStatus
 from pathlib import Path
 
 from . import VERSION
-from .actions import MEDIA_KEYS, NAMED_KEYS, TYPES, VOLUME_KEYS
-from .config import BUILT_IN, GRIDS, KEYS, MAX_LABEL, MAX_PAGES, problems
+from .actions import MEDIA_KEYS, NAMED_KEYS, TYPES, VOLUME_KEYS, ActionError
+from .config import BUILT_IN, GRIDS, KEYS, MAX_LABEL, MAX_OUTPUTS, MAX_PAGES, problems
 
 log = logging.getLogger("webapp")
 
@@ -182,6 +183,8 @@ class WebApp:
             return await self.put_config(request.json())
         if where == ("GET", "/api/status"):
             return json_response(200, self.status())
+        if where == ("GET", "/api/outputs"):
+            return json_response(200, await self.outputs())
         if where == ("POST", "/api/pairing/code"):
             self.relay.pairing.new_code()
             log.info("new pairing code from the config app: %s", self.relay.pairing.code)
@@ -212,6 +215,22 @@ class WebApp:
         await self.relay.push_deck_to_all()
         log.info("config.json saved from the config app, deck sent to the 3DS")
         return json_response(200, {"version": version})
+
+    # ---- Sound outputs ----
+
+    async def outputs(self) -> dict:
+        """The outputs plugged in now, and which one plays, for the Media tab's tick boxes."""
+        audio = self.relay.audio
+        if audio is None:
+            return {"outputs": [], "error": "Output switching is off on this PC: run "
+                    "py -m pip install -r requirements.txt in the relay folder, then restart the relay."}
+        try:
+            # Both calls wait on Windows for a moment: keep them off the event loop.
+            found = await asyncio.to_thread(audio.outputs)
+            now = (await asyncio.to_thread(audio.state)).output
+        except ActionError as e:
+            return {"outputs": [], "error": f"Couldn't list the outputs: {e}."}
+        return {"outputs": [{"name": o.name, "current": bool(now and o.id == now.id)} for o in found]}
 
     # ---- Pairing and status ----
 
@@ -250,4 +269,5 @@ OPTIONS = {
     "named_keys": list(NAMED_KEYS),
     "keys": list(KEYS),
     "built_in": BUILT_IN,
+    "max_outputs": MAX_OUTPUTS,
 }
