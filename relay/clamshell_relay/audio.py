@@ -65,7 +65,7 @@ def pick_next(outputs: list, current_id: str | None, wanted: list) -> Output:
     Unplugged ones are skipped, so with headphones out it still finds the speakers.
     """
     if len(wanted) < 2:
-        raise AudioError("pick two outputs in the config app's Media tab first")
+        raise AudioError("pick two outputs in the config app's Settings first")
     found = [find_output(outputs, name) for name in wanted]   # None where it's unplugged
     now = next((i for i, o in enumerate(found) if o and o.id == current_id), -1)
     for step in range(1, len(found) + 1):
