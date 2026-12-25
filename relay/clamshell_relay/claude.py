@@ -228,6 +228,18 @@ class Reply:
             self.sources.append(name)
 
 
+async def check_key(client):
+    """Ask Anthropic for its list of models: free, and it only works with a good key."""
+    try:
+        await client.models.list(limit=1)
+    except anthropic.AuthenticationError:
+        raise ClaudeError("Anthropic didn't accept that key. Copy it again and check it's all there.")
+    except anthropic.APIConnectionError:
+        raise ClaudeError("Couldn't reach Anthropic to check the key. Is the PC online?")
+    except anthropic.APIStatusError as e:
+        raise ClaudeError(f"Anthropic answered with error {e.status_code}. Try again in a minute.")
+
+
 class ClaudeChat:
     def __init__(self, client, model: str = DEFAULT_MODEL):
         self.client = client  # an anthropic.AsyncAnthropic (or a fake one in tests)

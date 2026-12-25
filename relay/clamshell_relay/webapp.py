@@ -14,6 +14,9 @@ and app.js) reads and saves config.json through a few JSON addresses:
     GET  /wallpaper.png       the wallpaper as the 3DS shows it, for the preview
     POST /api/pairing/code    make a new pairing code
     POST /api/pairing/forget  unpair one 3DS
+    PUT  /api/key             check and save the Anthropic API key, and turn chat on
+    DELETE /api/key           forget the key and turn chat off
+    POST /api/startup         start Clamshell with Windows, or stop doing that
 
 It is plain HTTP/1.1 on asyncio streams, like the 3DS link: read one request,
 answer it, close the connection. It only listens on 127.0.0.1, so nothing else on
@@ -28,8 +31,11 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 
-from . import VERSION
+from keyring.errors import KeyringError
+
+from . import VERSION, apikey, startup
 from .actions import MEDIA_KEYS, NAMED_KEYS, TYPES, VOLUME_KEYS, ActionError
+from .claude import ClaudeError, check_key
 from .config import (BUILT_IN, COLORS, GRIDS, ICON_GROUPS, ICONS, KEYS, MAX_LABEL, MAX_OUTPUTS, MAX_PAGES,
                      MEDIA_BUTTONS, PANELS, problems)
 from . import theme as themes
@@ -50,6 +56,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/icon.png": ("icon.png", "image/png"),
 }
 
 # Sent with every answer. The browser then refuses to run scripts from anywhere
@@ -134,6 +141,7 @@ class WebApp:
     def __init__(self, relay, port: int = WEB_PORT):
         self.relay = relay    # the RelayServer: its config, pairing and connected consoles
         self.port = port
+        self.startup = startup   # swapped in the tests, so they don't touch the registry
         # The names a browser may use for this server. Anything else is a page on
         # another site that tricked DNS into pointing at 127.0.0.1 ("DNS rebinding").
         self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
@@ -215,6 +223,15 @@ class WebApp:
             return json_response(200, self.status())
         if where == ("POST", "/api/pairing/forget"):
             return self.forget(request.json())
+        if where == ("PUT", "/api/key"):
+            return await self.put_key(request.json())
+        if where == ("DELETE", "/api/key"):
+            await asyncio.to_thread(apikey.forget_key)
+            self.relay.chat = None
+            log.info("API key deleted from the config app, chat is off")
+            return json_response(200, self.status())
+        if where == ("POST", "/api/startup"):
+            return self.set_startup(request.json())
         raise HttpError(404, "nothing here")
 
     # ---- The deck ----
@@ -311,6 +328,9 @@ class WebApp:
             "relay": VERSION,
             "pc": self.relay.pc_name,
             "chat": self.relay.chat is not None,
+            "setup": not pairing.devices,   # nothing paired yet: the page shows the setup steps
+            # True or False, or None when it can't start with Windows (not the built app).
+            "startup": self.startup.is_on() if self.startup.available() else None,
             "code": pairing.code,
             "locked": locked,   # seconds until pairing works again after 5 wrong codes
             "version": self.relay.config.version(),
@@ -324,6 +344,45 @@ class WebApp:
         if not isinstance(device, str) or not self.relay.pairing.forget(device):
             raise HttpError(404, "no 3DS with that id")
         self.relay.drop_device(device)
+        return json_response(200, self.status())
+
+    # ---- The API key and starting with Windows ----
+
+    async def put_key(self, data) -> bytes:
+        """Try a new API key, save it, and turn chat on without a restart.
+
+        The key only ever travels this way: no answer sends it back to the page.
+        """
+        key = data.get("key") if isinstance(data, dict) else None
+        key = key.strip() if isinstance(key, str) else ""
+        if not key or len(key) > 300 or not key.isascii() or not key.isprintable() or " " in key:
+            raise HttpError(400, "That doesn't look like an API key.")
+        if self.relay.make_chat is None:
+            raise HttpError(404, "chat can't be turned on here")
+        chat = self.relay.make_chat(key)
+        try:
+            await check_key(chat.client)
+            await asyncio.to_thread(apikey.save_key, key)
+        except ClaudeError as e:
+            raise HttpError(400, str(e))
+        except KeyringError as e:
+            log.error("couldn't save the API key: %s", e)
+            raise HttpError(500, "Windows couldn't save the key.")
+        self.relay.chat = chat
+        log.info("new API key from the config app, chat is on")
+        return json_response(200, self.status())
+
+    def set_startup(self, data) -> bytes:
+        on = data.get("on") if isinstance(data, dict) else None
+        if not isinstance(on, bool):
+            raise HttpError(400, "send {\"on\": true} or {\"on\": false}")
+        if not self.startup.available():
+            raise HttpError(404, "only the built Clamshell.exe can start with Windows")
+        try:
+            self.startup.turn(on)
+        except OSError as e:
+            log.error("couldn't change Start with Windows: %s", e)
+            raise HttpError(500, "Windows didn't allow that.")
         return json_response(200, self.status())
 
 

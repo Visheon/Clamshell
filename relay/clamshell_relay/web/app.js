@@ -20,6 +20,9 @@ const state = {
   status: null,     // the last /api/status answer
   outputs: null,    // the PC's sound outputs from /api/outputs, null until they arrive
   outputsError: "", // why there are none, when the relay says
+  keyDraft: "",     // an API key being typed, kept when the form is drawn again
+  keyError: "",     // why the last key wasn't accepted
+  keyBusy: false,   // true while the relay checks a key
 };
 
 // Buttons added in this visit whose id still follows their label. Typing a label
@@ -486,7 +489,12 @@ async function poll() {
     $("pc").textContent = "Relay not running";
     return;
   }
+  const first = state.status === null;
+  const chatWas = state.status && state.status.chat;
   state.status = data;
+  if (first && data.setup && state.tab === "deck") showTab("setup");   // nothing paired yet
+  if (first || chatWas !== data.chat) { renderClaude(); renderSettings(); }
+  renderSetup();
   $("pc").textContent = `${data.pc}, relay ${data.relay}`;
   const online = data.devices.filter((d) => d.online).length;
   $("online").textContent = online;
@@ -1585,11 +1593,92 @@ async function loadOutputs() {
 
 function renderAbout() {
   const s = state.status;
+  const startup = s && s.startup !== null && el("label", {class: "check"},
+    el("input", {type: "checkbox", checked: s.startup, onchange: (e) => setStartup(e.target.checked)}),
+    "Start Clamshell with Windows");
   return el("div", {class: "card"},
     el("h3", {}, "Relay"),
     el("p", {class: "hint"}, s ? `${s.pc}, relay ${s.relay}. Chat is ${s.chat ? "on" : "off (no API key)"}.` : ""),
+    startup || null,
     el("p", {class: "hint"}, "Your deck is in config.json and your look in theme.json, both in %APPDATA%\\Clamshell. ",
-       "The 3DS's own Settings page (the gear on its bottom bar) can open this page on the PC."));
+       "The 3DS's own Settings page (the gear on its bottom bar) can open this page on the PC."),
+    el("button", {class: "ghost small", style: {alignSelf: "flex-start"}, onclick: () => showTab("setup")},
+       "Show the setup steps"));
+}
+
+// The relay writes the registry, then answers with the new status.
+async function setStartup(on) {
+  const {ok, data} = await api("POST", "/api/startup", {on}).catch(() => ({ok: false, data: {}}));
+  if (ok) state.status = data;
+  else toast(data.error || "Couldn't change that", true);
+  renderSettings();
+  renderSetup();
+}
+
+
+// ---- The setup steps (shown until a 3DS is paired) ----
+
+// Only changes texts and ticks: the page itself is in index.html.
+function renderSetup() {
+  const s = state.status;
+  if (!s) return;
+  const online = s.devices.some((d) => d.online);
+  $("setup-code").textContent = s.code;
+  $("setup-code").hidden = online;
+  $("setup-3ds").textContent = online ? "Your 3DS is connected." :
+    s.devices.length ? "A 3DS is paired but not connected right now." : "Waiting for a 3DS...";
+  $("setup-3ds").className = online ? "good" : "hint";
+  $("setup-startup-row").hidden = s.startup === null;
+  $("setup-startup").checked = s.startup === true;
+}
+
+
+// ---- The Anthropic API key (in the setup steps and in Claude and web) ----
+
+function keyForm() {
+  if (state.status && state.status.chat) {
+    return el("div", {class: "key-form"}, el("span", {class: "good grow"}, "Claude is on."),
+      el("button", {class: "ghost small", onclick: forgetKey}, "Remove the key"));
+  }
+  return el("div", {},
+    el("form", {class: "key-form", onsubmit: (e) => { e.preventDefault(); saveKey(); }},
+      // type "password" hides it from anyone looking at the screen.
+      el("input", {type: "password", "aria-label": "Anthropic API key", autocomplete: "off", placeholder: "sk-ant-...",
+                   value: state.keyDraft, oninput: (e) => (state.keyDraft = e.target.value)}),
+      el("button", {class: "primary", type: "submit", disabled: state.keyBusy},
+         state.keyBusy ? "Checking..." : "Save key")),
+    state.keyError ? el("p", {class: "error"}, state.keyError) :
+      el("p", {class: "hint"}, "It's kept in Windows Credential Manager, and never goes to the 3DS."));
+}
+
+function renderKeyForms() {
+  renderClaude();
+  fill($("setup-key"), keyForm());
+}
+
+async function saveKey() {
+  if (!state.keyDraft.trim() || state.keyBusy) return;
+  state.keyBusy = true;
+  state.keyError = "";
+  renderKeyForms();
+  const {ok, data} = await api("PUT", "/api/key", {key: state.keyDraft}).catch(() => ({ok: false, data: {}}));
+  state.keyBusy = false;
+  if (ok) {
+    state.status = data;
+    state.keyDraft = "";
+    toast("Claude is on.");
+  } else state.keyError = data.error || "Couldn't reach the relay.";
+  renderKeyForms();
+  renderSettings();
+}
+
+async function forgetKey() {
+  if (!confirm("Remove the API key from this PC? Chat stops working until you add one.")) return;
+  const {ok, data} = await api("DELETE", "/api/key").catch(() => ({ok: false, data: {}}));
+  if (ok) state.status = data;
+  else toast(data.error || "Couldn't remove it", true);
+  renderKeyForms();
+  renderSettings();
 }
 
 
@@ -1598,10 +1687,8 @@ function renderAbout() {
 function renderClaude() {
   const c = state.config;
   const pressable = allButtons().filter((b) => b.claude_allowed && b.action && b.action.type !== "page");
-  const noChat = state.status && !state.status.chat;
   fill($("claude-form"),
-    noChat ? el("div", {}, "Chat is off: there's no API key on this PC. In the relay folder run ",
-                el("code", {}, "py -m clamshell_relay --set-key"), " and start the relay again.") : null,
+    el("div", {}, el("span", {class: "label"}, "Anthropic API key"), keyForm()),
     el("div", {},
       el("label", {}, "Home town (for the weather and local search results; stays on the PC)",
         el("input", {type: "text", value: c.location || "", maxLength: 80, placeholder: "Leeds",
@@ -1680,6 +1767,8 @@ function render() {
   renderWallpaper();
   renderSettings();
   renderPairing();
+  renderSetup();
+  fill($("setup-key"), keyForm());
   renderSaveBar();
 }
 
@@ -1691,9 +1780,10 @@ function showTab(name) {
 }
 
 $("gear").append(icon("gear", "#E8EAF0", 20, 1.8));
-$("logo").append(icon("chat", "#14161B", 18, 2.2));
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 $("gear").addEventListener("click", () => showTab(state.tab === "settings" ? "deck" : "settings"));
+$("setup-done").addEventListener("click", () => showTab("deck"));
+$("setup-startup").addEventListener("change", (e) => setStartup(e.target.checked));
 $("save").addEventListener("click", save);
 $("discard").addEventListener("click", load);
 $("reload").addEventListener("click", load);
@@ -1705,8 +1795,9 @@ document.addEventListener("keydown", (e) => {
 });
 // Warn before closing the tab with unsaved changes.
 window.addEventListener("beforeunload", (e) => { if (state.config && isDirty()) e.preventDefault(); });
-// "#settings" in the address opens the gear page straight away (the 3DS opens it like that).
-if (location.hash === "#settings") showTab("settings");
+// "#settings" in the address opens the gear page straight away (the 3DS opens it like that),
+// and "#pairing" the Pairing tab (the tray icon's menu does that).
+if (["#settings", "#pairing"].includes(location.hash)) showTab(location.hash.slice(1));
 
 load().then(poll).then(loadOutputs);
 setInterval(poll, 2000);

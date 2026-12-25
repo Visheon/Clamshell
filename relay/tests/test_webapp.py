@@ -9,7 +9,12 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+import anthropic
+
+from clamshell_relay import tray, webapp
 from clamshell_relay.config import ConfigFile
 from clamshell_relay.pairing import Pairing
 from clamshell_relay.protocol import decode, encode
@@ -17,6 +22,36 @@ from clamshell_relay.server import RelayServer
 from clamshell_relay.webapp import WebApp
 
 from test_relay import FakeActions, FakeAudio, free_port   # shared with the relay tests
+
+
+class FakeKeyClient:
+    """Stands in for the Anthropic client: only the key "sk-good" works."""
+
+    def __init__(self, key):
+        self.key = key
+        self.models = self   # so client.models.list() lands on list() below
+
+    async def list(self, limit):
+        if self.key != "sk-good":
+            answer = SimpleNamespace(status_code=401, headers={}, request=None)
+            raise anthropic.AuthenticationError("bad key", response=answer, body=None)
+
+
+class FakeStartup:
+    """Stands in for startup.py, so the tests never touch the registry."""
+
+    def __init__(self, can=True):
+        self.can = can
+        self.on = False
+
+    def available(self):
+        return self.can
+
+    def is_on(self):
+        return self.on
+
+    def turn(self, on):
+        self.on = on
 
 
 class WebAppTests(unittest.IsolatedAsyncioTestCase):
@@ -200,6 +235,53 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.config.settings.outputs[1], "Headphones (USB Audio)")
 
+    # ---- First run: the API key and starting with Windows (milestone 12) ----
+    async def test_a_good_key_turns_chat_on(self):
+        self.relay.make_chat = lambda key: SimpleNamespace(client=FakeKeyClient(key))
+        with mock.patch.object(webapp.apikey, "save_key") as save:
+            status, data = await self.api("PUT", "/api/key", {"key": " sk-good "})
+        self.assertEqual((status, data["chat"]), (200, True))
+        save.assert_called_once_with("sk-good")
+        self.assertNotIn("sk-good", json.dumps(data))   # the key never comes back
+
+    async def test_a_bad_key_is_not_saved(self):
+        self.relay.make_chat = lambda key: SimpleNamespace(client=FakeKeyClient(key))
+        with mock.patch.object(webapp.apikey, "save_key") as save:
+            for key in ("sk-wrong", "", "two words", None, "x" * 301):
+                status, _ = await self.api("PUT", "/api/key", {"key": key})
+                self.assertEqual(status, 400, key)
+        save.assert_not_called()
+        self.assertIsNone(self.relay.chat)
+
+    async def test_forgetting_the_key_turns_chat_off(self):
+        self.relay.chat = object()
+        with mock.patch.object(webapp.apikey, "forget_key") as forget:
+            status, data = await self.api("DELETE", "/api/key")
+        self.assertEqual((status, data["chat"]), (200, False))
+        forget.assert_called_once()
+
+    async def test_setup_shows_until_a_3ds_is_paired(self):
+        self.assertTrue((await self.api("GET", "/api/status"))[1]["setup"])
+        await self.paired_3ds()
+        self.assertFalse((await self.api("GET", "/api/status"))[1]["setup"])
+
+    async def test_start_with_windows(self):
+        self.web.startup = FakeStartup()
+        self.assertIs((await self.api("GET", "/api/status"))[1]["startup"], False)
+        status, data = await self.api("POST", "/api/startup", {"on": True})
+        self.assertEqual((status, data["startup"]), (200, True))
+        status, _ = await self.api("POST", "/api/startup", {"on": "yes"})
+        self.assertEqual(status, 400)
+
+    async def test_start_with_windows_needs_the_built_app(self):
+        self.web.startup = FakeStartup(can=False)
+        self.assertIsNone((await self.api("GET", "/api/status"))[1]["startup"])
+        status, _ = await self.api("POST", "/api/startup", {"on": True})
+        self.assertEqual(status, 404)
+
+    async def test_a_second_copy_finds_the_first(self):
+        running = await asyncio.to_thread(tray.already_running, f"http://localhost:{self.web.port}")
+        self.assertTrue(running)
 
 if __name__ == "__main__":
     unittest.main()

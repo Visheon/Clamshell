@@ -53,7 +53,7 @@ MEDIA_PAGE = {
     "output": {"type": "audio_output"},
 }
 
-NO_CHAT = "Chat is off: no API key on the PC. Run: py -m clamshell_relay --set-key"
+NO_CHAT = "Chat is off: no API key yet. Add one in the config app, under Claude and web."
 
 
 class Client:
@@ -90,6 +90,7 @@ class RelayServer:
         self.pc_name = pc_name
         self.pairing = pairing   # a Pairing (pairing.py)
         self.chat = chat         # a ClaudeChat (claude.py), or None when there's no API key
+        self.make_chat = None    # makes a ClaudeChat from a key the config app was given
         self.config = config     # a ConfigFile (config.py), or None for no deck
         self.actions = actions   # an Actions (actions.py) that runs the buttons
         self.action_log = action_log  # an ActionLog (actionlog.py), or None for no log
@@ -620,7 +621,7 @@ class RelayServer:
     async def switch_output(self) -> str:
         """Make the next sound output in config.json's "outputs" the default one."""
         if self.audio is None:
-            raise ActionError("output switching is off on the PC (see the relay window)")
+            raise ActionError("output switching is off on the PC (see its log)")
         wanted = self.config.settings.outputs if self.config else []
         return await asyncio.to_thread(switch_output, self.audio, wanted)
 
@@ -744,6 +745,11 @@ class RelayServer:
                 log.info("%s was unpaired, closing its connection", client.addr)
                 client.writer.close()
         self.histories.pop(device, None)   # its chat goes too
+
+    def drop_all(self):
+        """Close every connection, when the relay stops."""
+        for client in list(self.clients):
+            client.writer.close()
 
     async def watch_config(self, every: float = CONFIG_CHECK_EVERY):
         """Runs forever: when you save config.json or theme.json, load it and update every 3DS."""

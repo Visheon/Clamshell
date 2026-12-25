@@ -84,7 +84,7 @@ class Pairing:
                 self.new_code()
                 log.warning("%d wrong codes: pairing locked for %d s. New code: %s",
                             MAX_WRONG, LOCK_SECONDS, self.code)
-            raise PairingError("Wrong code. Check the code in the relay window.")
+            raise PairingError("Wrong code. Check the code on the PC.")
 
         token = secrets.token_hex(16)
         self.devices.append({"id": device_id(token), "name": name, "paired_at": int(time.time())})
