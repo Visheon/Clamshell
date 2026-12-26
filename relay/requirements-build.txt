@@ -1,0 +1,3 @@
+# Only for building Clamshell.exe: py -m pip install -r requirements-build.txt
+-r requirements.txt
+pyinstaller>=6.16
