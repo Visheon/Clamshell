@@ -1,3 +1,7 @@
+# Disclaimer!
+
+The tests for this software have been created by Claude Opus 5.5, running a feedback loop on its own tests to thoroughly ensure the code is robust. This is why the unit tests are incredibly detailed, beyond what a human would usually require.
+
 # What the tests check
 
 222 tests cover the relay: the Windows half of Clamshell. They need no 3DS, no API key, no internet
