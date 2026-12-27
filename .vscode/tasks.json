@@ -26,6 +26,13 @@
       "problemMatcher": []
     },
     {
+      "label": "3ds: build cia",
+      "type": "process",
+      "command": "C:/PC/Software/devkitPro/msys2/usr/bin/bash.exe",
+      "args": ["-lc", "make cia"],
+      "problemMatcher": []
+    },
+    {
       "label": "3ds: send to 3DS (3dslink)",
       "type": "process",
       "command": "C:/PC/Software/devkitPro/msys2/usr/bin/bash.exe",
@@ -36,7 +43,7 @@
     {
       "label": "relay: run",
       "type": "process",
-      "command": "py",
+      "command": "${workspaceFolder}/relay/.venv/Scripts/python.exe",
       "args": ["-m", "clamshell_relay"],
       "options": { "cwd": "${workspaceFolder}/relay" },
       "isBackground": true,
@@ -45,8 +52,16 @@
     {
       "label": "relay: test",
       "type": "process",
-      "command": "py",
+      "command": "${workspaceFolder}/relay/.venv/Scripts/python.exe",
       "args": ["-m", "unittest", "discover", "-v", "tests"],
+      "options": { "cwd": "${workspaceFolder}/relay" },
+      "problemMatcher": []
+    },
+    {
+      "label": "relay: build exe",
+      "type": "process",
+      "command": "${workspaceFolder}/relay/.venv/Scripts/pyinstaller.exe",
+      "args": ["--noconfirm", "clamshell.spec"],
       "options": { "cwd": "${workspaceFolder}/relay" },
       "problemMatcher": []
     }
