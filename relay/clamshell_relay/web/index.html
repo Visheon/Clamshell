@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Clamshell config</title>
+  <link rel="icon" href="/icon.png">
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="logo" id="logo"></span>Clamshell <span class="muted">config</span></div>
+    <div class="brand"><img class="logo" src="/icon.png" alt="">Clamshell <span class="muted">config</span></div>
     <div id="pc" class="muted"></div>
     <span id="conn" class="conn">3DS not connected</span>
     <div class="spacer"></div>
@@ -39,6 +40,35 @@
   </div>
 
   <main>
+    <section id="tab-setup" class="setup" hidden>
+      <h2>Welcome to Clamshell</h2>
+      <p class="hint">Three steps and your 3DS runs this PC. You can change everything later in the tabs above.</p>
+      <div class="card">
+        <h3><span class="step">1</span> Connect your 3DS</h3>
+        <p>Open Clamshell on the 3DS. It finds this PC by itself when both are on the same Wi-Fi,
+          then asks for this code:</p>
+        <div class="code" id="setup-code"></div>
+        <p id="setup-3ds" class="hint"></p>
+        <p class="hint">If the 3DS keeps saying "Looking for your PC", Windows may be blocking it: allow
+          Clamshell on <b>private networks</b> in Windows Security, Firewall, "Allow an app".</p>
+      </div>
+      <div class="card">
+        <h3><span class="step">2</span> Turn Claude on (optional)</h3>
+        <p>The deck, the PC status and the media controls work without it. For chat and voice, make an
+          API key at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">platform.claude.com</a>
+          and paste it here. Anthropic charges for what you use.</p>
+        <div id="setup-key"></div>
+      </div>
+      <div class="card">
+        <h3><span class="step">3</span> Finish</h3>
+        <label class="check" id="setup-startup-row"><input type="checkbox" id="setup-startup">
+          Start Clamshell with Windows</label>
+        <p class="hint">Clamshell stays by the clock, bottom right (maybe behind the ^ arrow). Click its
+          icon with the right mouse button for the pairing code, this page and Quit.</p>
+        <button id="setup-done" class="primary">Set up my deck</button>
+      </div>
+    </section>
+
     <section id="tab-deck">
       <div class="page-pills" id="page-tabs"></div>
       <div class="deck-layout">

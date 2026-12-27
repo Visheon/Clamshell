@@ -5,7 +5,12 @@
 *.elf
 *.cia
 
+# makerom.exe, which make cia uses
+3ds/tools/
+
 # Python relay
+relay/build/
+relay/dist/
 __pycache__/
 *.pyc
 .venv/

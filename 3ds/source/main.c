@@ -162,7 +162,7 @@ static void draw_pairing(const Theme *th)
     C2D_DrawRectSolid(40, 50, 0, 4, 140, th->accent);
     ui_text("Pair with this PC", 60, 64, 0.75f, 0, th->text);
     ui_text(net_pc_name(), 60, 94, 0.55f, 0, th->accent);
-    ui_text("Find the 6-digit code in the relay window", 60, 122, 0.5f, 0, th->muted);
+    ui_text("Find the 6-digit code in the config app", 60, 122, 0.5f, 0, th->muted);
     ui_text("on your PC, then press A to type it.", 60, 140, 0.5f, 0, th->muted);
     ui_text(net_status_text(), 60, 164, 0.5f, 0, th->text);
 }

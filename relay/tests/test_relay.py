@@ -400,6 +400,11 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await self.send(writer, {"t": "hello", "token": token})
         self.assertEqual((await self.recv(reader))["t"], "pair_needed")
 
+    async def test_stopping_hangs_up_on_every_3ds(self):
+        reader, _, _ = await self.paired_connection()
+        self.relay.drop_all()
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")   # the link is closed
+
     async def test_saving_config_pushes_the_new_deck(self):
         reader, writer, _ = await self.paired_connection()
         watcher = asyncio.create_task(self.relay.watch_config(every=0.05))

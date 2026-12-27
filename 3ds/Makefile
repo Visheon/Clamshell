@@ -35,6 +35,9 @@ TARGET		:=	clamshell
 APP_TITLE	:=	Clamshell
 APP_DESCRIPTION	:=	Desk remote for your PC
 APP_AUTHOR	:=	Dominic
+VERSION		:=	1.0.0
+# makerom.exe isn't part of devkitPro: put it in 3ds/tools (see README.md).
+MAKEROM		:=	$(firstword $(wildcard $(CURDIR)/tools/makerom.exe) makerom)
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
@@ -53,7 +56,7 @@ CFLAGS	:=	-g -Wall -O2 -mword-relocations \
 			-ffunction-sections \
 			$(ARCH)
 
-CFLAGS	+=	$(INCLUDE) -D__3DS__
+CFLAGS	+=	$(INCLUDE) -D__3DS__ -DAPP_VERSION=\"$(VERSION)\"
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
@@ -161,7 +164,7 @@ ifneq ($(ROMFS),)
 	export _3DSXFLAGS += --romfs=$(CURDIR)/$(ROMFS)
 endif
 
-.PHONY: all clean
+.PHONY: all cia clean
 
 #---------------------------------------------------------------------------------
 all: $(BUILD) $(GFXBUILD) $(DEPSDIR) $(ROMFS_T3XFILES) $(T3XHFILES)
@@ -181,9 +184,21 @@ $(DEPSDIR):
 endif
 
 #---------------------------------------------------------------------------------
+# The installable app: the same program as the .3dsx, packed with its Home Menu
+# icon (the .smdh that the normal build makes), its banner and its permissions.
+# The version goes in as three numbers; the 3DS wants micro 0 to 15.
+cia: all
+	@echo $(TARGET).cia
+	@"$(MAKEROM)" -f cia -o $(TARGET).cia -target t -exefslogo -elf $(TARGET).elf \
+		-rsf cia/app.rsf -icon $(TARGET).smdh -banner cia/banner.bnr \
+		-DAPP_TITLE="$(APP_TITLE)" \
+		-major $(word 1,$(subst ., ,$(VERSION))) -minor $(word 2,$(subst ., ,$(VERSION))) \
+		-micro $(word 3,$(subst ., ,$(VERSION)))
+
+#---------------------------------------------------------------------------------
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(TARGET).3dsx $(OUTPUT).smdh $(TARGET).elf $(GFXBUILD)
+	@rm -fr $(BUILD) $(TARGET).cia $(TARGET).3dsx $(OUTPUT).smdh $(TARGET).elf $(GFXBUILD)
 
 #---------------------------------------------------------------------------------
 $(GFXBUILD)/%.t3x	$(BUILD)/%.h	:	%.t3s

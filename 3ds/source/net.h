@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <jansson.h>
 
-#define APP_VERSION "0.1.0"
+// APP_VERSION comes from the Makefile (VERSION), so the .cia and the app always agree.
 
 typedef enum {
     NET_NO_WIFI,     // waiting for the console's Wi-Fi to come up

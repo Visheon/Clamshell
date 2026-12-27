@@ -116,7 +116,7 @@ class Transcriber:
                                       download_root=str(self.model_dir))
         except Exception as e:
             log.error("could not load the speech model: %s", e)
-            raise VoiceError("The PC couldn't load its speech model. See the relay window.") from None
+            raise VoiceError("The PC couldn't load its speech model. See the log on the PC.") from None
         log.info("speech model ready")
 
     def load(self):

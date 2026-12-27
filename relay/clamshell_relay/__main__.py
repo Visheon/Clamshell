@@ -6,6 +6,7 @@ import getpass
 import logging
 import os
 import socket
+import sys
 import webbrowser
 
 import anthropic
@@ -13,7 +14,7 @@ import anthropic
 from pathlib import Path
 
 from . import VERSION
-from . import actionlog, audio, config, media, stats, theme, voice, weather
+from . import actionlog, audio, config, media, stats, theme, tray, voice, weather
 from .actions import Actions
 from .apikey import forget_key, load_key, save_key
 from .claude import DEFAULT_MODEL, ClaudeChat
@@ -23,26 +24,27 @@ from .protocol import TCP_PORT
 from .server import RelayServer
 from .webapp import WEB_PORT, WebApp
 
-def make_chat(model: str):
-    """A ClaudeChat if we have an API key, else None (the deck still works without one)."""
-    key = load_key() or os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        logging.warning("No Anthropic API key, so chat is off. Add one with: "
-                        "py -m clamshell_relay --set-key")
-        return None
+
+def make_chat(key: str, model: str) -> ClaudeChat:
     return ClaudeChat(anthropic.AsyncAnthropic(api_key=key), model)
 
 
 async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_model: str | None,
-               sensors_url: str | None, web_port: int, open_app: bool):
+               sensors_url: str | None, web_port: int, open_app: bool, with_tray: bool):
     pairing = Pairing(default_path())
     deck = config.ConfigFile(config_path)
     log_file = actionlog.ActionLog(actionlog.default_path())
     transcriber = voice.Transcriber(whisper_model) if whisper_model else None
-    relay = RelayServer(pc_name, pairing, make_chat(model), deck, Actions(), log_file, transcriber,
+    key = load_key() or os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        logging.warning("No Anthropic API key, so chat is off. Add one in the config app, "
+                        "under Claude and web.")
+    chat = make_chat(key, model) if key else None   # the deck still works without one
+    relay = RelayServer(pc_name, pairing, chat, deck, Actions(), log_file, transcriber,
                         stats.Stats(sensors_url), weather.Weather(),
                         media=media.make_media(), audio=audio.make_audio(),
                         theme=theme.ThemeFile(theme.default_path()))
+    relay.make_chat = lambda new_key: make_chat(new_key, model)   # for a key typed in the config app
     server = await relay.start(port=port)
     discovery = await start_discovery(pc_name, tcp_port=port)
     webapp = WebApp(relay, web_port)
@@ -70,12 +72,26 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
     logging.info("Theme: %s (change it in the config app's Themes tab)", relay.theme.colors()[0])
     logging.info("Pairing code: %s (type it on the 3DS when it asks)", pairing.code)
     logging.info("Config app: %s (Ctrl+click to open)", webapp.url)
-    if open_app:
-        webbrowser.open(webapp.url)
+    # Both servers already run by themselves. This event is what we wait for: the
+    # tray's Quit sets it. (Ctrl+C in a terminal stops the wait too.)
+    stop = asyncio.Event()
+    icon = tray.Tray(relay, webapp.url, asyncio.get_running_loop(), stop) if with_tray else None
     try:
         async with server, web_server:
-            await server.serve_forever()
+            try:
+                if icon:
+                    icon.start()
+                if open_app:
+                    webbrowser.open(webapp.url)
+                await stop.wait()
+            finally:
+                # No new connections, then hang up on the 3DS. Leaving "async with"
+                # waits for every connection to end, so without this it would hang.
+                server.close()
+                relay.drop_all()
     finally:
+        if icon:
+            icon.close()
         watcher.cancel()
         if voice_watcher:
             voice_watcher.cancel()
@@ -84,7 +100,9 @@ async def main(pc_name: str, port: int, model: str, config_path: Path, whisper_m
         discovery.close()
 
 
-if __name__ == "__main__":
+def run():
+    """Read the options and start. Clamshell.exe calls this too."""
+    built = getattr(sys, "frozen", False)   # PyInstaller sets this inside Clamshell.exe
     parser = argparse.ArgumentParser(description="Clamshell relay")
     parser.add_argument("--name", default=socket.gethostname(), help="name shown on the 3DS")
     parser.add_argument("--port", type=int, default=TCP_PORT, help="TCP port")
@@ -101,13 +119,20 @@ if __name__ == "__main__":
     parser.add_argument("--web-port", type=int, default=WEB_PORT,
                         help="port of the config app at http://localhost:<port>")
     parser.add_argument("--open", action="store_true", help="open the config app in the browser")
+    parser.add_argument("--tray", action="store_true", default=built,
+                        help="show an icon by the clock and log to a file (always on in Clamshell.exe)")
+    parser.add_argument("--background", action="store_true",
+                        help="with the tray: don't open the config app (used when Windows starts it)")
     parser.add_argument("--set-key", action="store_true", help="save your Anthropic API key and exit")
     parser.add_argument("--forget-key", action="store_true", help="delete the saved API key and exit")
     parser.add_argument("--unpair-all", action="store_true", help="unpair every 3DS and exit")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s",
-                        datefmt="%H:%M:%S")
+    if args.tray:
+        tray.log_to_file(tray.log_path())
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s",
+                            datefmt="%H:%M:%S")
     if args.set_key:
         key = getpass.getpass("Paste your Anthropic API key (it won't show) and press Enter: ").strip()
         if key:
@@ -120,15 +145,27 @@ if __name__ == "__main__":
         Pairing(default_path()).forget_all()
         print("Every 3DS is unpaired. Each one needs a new pairing code.")
     else:
+        # Started by hand, the app shows itself; started by Windows, it stays quiet.
+        open_app = args.open or (args.tray and not args.background)
+        url = f"http://localhost:{args.web_port}"
+        if args.tray and tray.already_running(url):
+            if open_app:
+                webbrowser.open(url)   # a second double-click: just show the one that's running
+            return
+        problem = tray.show_error if args.tray else logging.error
         try:
             asyncio.run(main(args.name, args.port, args.model, args.config,
                              None if args.no_voice else args.whisper_model,
                              None if args.no_sensors else args.sensors_url,
-                             args.web_port, args.open))
+                             args.web_port, open_app, args.tray))
         except KeyboardInterrupt:
             pass
         except config.ConfigError as e:
-            logging.error("%s", e)
+            problem(str(e))
         except OSError as e:
             # Usually a port in use: another relay is already running.
-            logging.error("%s. Is the relay already running in another window?", e)
+            problem(f"{e}. Is the relay already running in another window?")
+
+
+if __name__ == "__main__":
+    run()
