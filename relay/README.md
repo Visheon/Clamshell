@@ -3,7 +3,8 @@
 The PC side of Clamshell. Needs Python 3.12 or newer.
 
 - Install the libraries once: `py -m pip install -r requirements.txt`
-- Save your Anthropic API key (optional, needed for chat): `py -m clamshell_relay --set-key`
+- Save your Anthropic API key (optional, needed for chat) in the config app, under **Claude and web**,
+  or with `py -m clamshell_relay --set-key`.
 - Run: `py -m clamshell_relay` (from this folder), or the VS Code task "relay: run".
   The window shows a 6-digit pairing code; type it on the 3DS the first time it connects.
 - Set it up in the browser: the config app is at http://localhost:47880 while the relay runs
@@ -17,12 +18,29 @@ The PC side of Clamshell. Needs Python 3.12 or newer.
   `py tools/fake_3ds.py --media 10` to print what's playing (and save its album art), or
   `py tools/fake_3ds.py --media-key output` to tap the Media page's Output button.
 - Unit tests: `py -m unittest discover -v tests`, or the task "relay: test".
+  [tests/README.md](tests/README.md) says what they check.
 - Other options: `--model`, `--whisper-model`, `--no-voice`, `--sensors-url`, `--no-sensors`,
-  `--web-port`, `--open`, `--forget-key`, `--unpair-all`
+  `--web-port`, `--open`, `--tray`, `--background`, `--forget-key`, `--unpair-all`
   (see `py -m clamshell_relay --help`).
 
 Ports: TCP 47800 (the 3DS connects here), UDP 47801 (discovery).
 Paired 3DS consoles are saved in `%APPDATA%\Clamshell\paired.json` (token hashes only).
+
+## Clamshell.exe
+
+`pyinstaller --noconfirm clamshell.spec` (after `pip install -r requirements-build.txt`) makes
+`dist\Clamshell`, a folder with `Clamshell.exe`, Python and every library inside. It's the same relay
+with three differences:
+
+- **No window.** An icon by the clock has the pairing code, Open config app, Start with Windows, Open
+  the log, and Quit. `py -m clamshell_relay --tray` does the same from the source.
+- **The log** goes to `%APPDATA%\Clamshell\relay.log`. At 1 MB it moves to `relay.log.1`.
+- **Starting it** opens the config app, which shows the setup steps until a 3DS is paired. Starting it
+  a second time only opens the page. With `--background`, which "Start with Windows" uses, nothing opens.
+
+"Start with Windows" is one value, `Clamshell`, under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. If you move the folder, turn it off
+and on again.
 
 ## Config app
 
@@ -41,7 +59,8 @@ bottom bar, then **Open config app on PC**). It edits `config.json` and `theme.j
   the colours found in it and "Match wallpaper", how dark it is, how see-through the cards are over
   it, and whether it shows on the bottom screen too.
 - **3DS keys:** give X, Y, SELECT, D-pad up or D-pad down a job (see below).
-- **Claude and web:** home town, units, and whether Claude may search the web.
+- **Claude and web:** the Anthropic API key (checked with Anthropic, then kept in Windows Credential
+  Manager), home town, units, and whether Claude may search the web.
 - **Pairing:** the pairing code, a button for a new one, and every paired 3DS (green when
   connected) with an Unpair button. An unpaired 3DS is disconnected at once.
 - **Themes:** a preview of both screens, the theme (Clamshell Dark, Midnight, Moss, Liquid Glass, Paper, Match
