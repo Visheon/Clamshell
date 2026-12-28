@@ -11,13 +11,23 @@ deck, live PC status and media controls, and a voice assistant (Claude) that can
 
 - **Deck:** pages of buttons that open apps and websites, press hotkeys, control media and volume,
   and switch sound outputs.
-- **Claude:** hold A and say "open Spotify and turn it up". Claude can press only the buttons you
-  allow, and asks on the 3DS first for the ones you choose. It answers other questions too, with web
-  search and the weather.
+- **Claude:** hold A and talk, and Claude answers or presses the buttons for you.
 - **Top screen:** PC status (processor, graphics, memory, network, disks), what's playing with its
   album art, the chat, or your wallpaper.
 - **Config app:** set up the deck, icons, colours, themes and wallpaper in your browser. The 3DS
   updates when you press Save.
+
+## Talk to Claude
+
+Hold A and say what you want, like "open Spotify and turn it up", or press Y to type it. The chat shows
+what the PC heard, each button Claude pressed and the answer.
+
+<p align="center">
+  <img src="docs/images/claude-chat.png" alt="A chat on the 3DS: Claude opens Spotify, turns the volume up and says to take a coat" width="480">
+</p>
+
+- Claude can press only the buttons you allow, and asks on the 3DS first for the ones you choose.
+- It answers other questions too, with web search and the weather.
 
 ## Install it
 
